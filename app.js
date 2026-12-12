@@ -78,29 +78,47 @@
     el.textContent = msg;
     el.className = 'pay-status' + (ok ? ' ok' : '');
   }
-  function completeOnServer(paymentId, txid) {
-    return fetch('/api/pi/complete', {
+  var settled = {};   /* paymentId -> done|failed, so repeats never double-approve or double-unlock */
+  function postJson(url, body) {
+    return fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ paymentId: paymentId, txid: txid, amount: TEST_AMOUNT, plan: 'test_unlock',
-                             username: (store.piUser && store.piUser.username) || store.name || null })
-    }).then(function (r) { return r.json().catch(function () { return {}; }); });
+      body: JSON.stringify(body)
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, status: r.status, body: j }; });
+    });
+  }
+  function completeOnServer(paymentId, txid) {
+    return postJson('/api/pi/complete', {
+      paymentId: paymentId, txid: txid, amount: TEST_AMOUNT, plan: 'test_unlock',
+      username: (store.piUser && store.piUser.username) || store.name || null
+    });
   }
   function approveOnServer(paymentId) {
-    return fetch('/api/pi/approve', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ paymentId: paymentId })
-    }).then(function (r) { return r.json().catch(function () { return {}; }); });
+    return postJson('/api/pi/approve', { paymentId: paymentId });
+  }
+  function piError(res) {
+    var b = (res && res.body) || {};
+    var e = b.error || b;
+    return (e && (e.error_message || e.message || e.error)) || ('HTTP ' + ((res && res.status) || '?'));
+  }
+  function settle(paymentId, txid) {
+    if (settled[paymentId]) return Promise.resolve(settled[paymentId] === 'done' ? { ok: true } : { ok: false, why: 'already failed' });
+    return approveOnServer(paymentId).then(function (a) {
+      if (!a.ok) { settled[paymentId] = 'failed'; return { ok: false, why: piError(a) }; }
+      return completeOnServer(paymentId, txid).then(function (c) {
+        if (!c.ok) { settled[paymentId] = 'failed'; return { ok: false, why: piError(c) }; }
+        settled[paymentId] = 'done';
+        return { ok: true };
+      });
+    });
   }
   function onIncomplete(payment) {
     if (!payment || !payment.identifier) return;
-    approveOnServer(payment.identifier).then(function () {
-      var txid = (payment.transaction && payment.transaction.txid) || '';
-      if (!txid) return;
-      return completeOnServer(payment.identifier, txid).then(function () {
-        store.unlocked = true; save();
-      });
+    var txid = (payment.transaction && payment.transaction.txid) || '';
+    if (!txid) return;
+    settle(payment.identifier, txid).then(function (r) {
+      if (r.ok && !store.unlocked) { store.unlocked = true; save(); }
     }).catch(function () {});
   }
   function startTestPayment(btn) {
@@ -124,16 +142,18 @@
         }
       }).then(function (payment) {
         var id = payment && (payment.identifier || payment.paymentId);
-        payStatus('Approving on the server...', true);
-        return approveOnServer(id).then(function () {
-          payStatus('Completing on the server...', true);
-          return completeOnServer(id, payment.transaction && payment.transaction.txid);
-        });
-      }).then(function () {
-        store.unlocked = true; save();
+        if (!id) throw new Error('no payment identifier returned');
+        payStatus('Approving and completing on the server...', true);
+        return settle(id, payment.transaction && payment.transaction.txid);
+      }).then(function (r) {
         btn.disabled = false;
-        payStatus('Test payment recorded. Thanks.', true);
-        route();
+        if (r && r.ok) {
+          if (!store.unlocked) { store.unlocked = true; save(); }
+          payStatus('Test payment recorded. Thanks.', true);
+          route();
+        } else {
+          payStatus('Pi did not complete the payment: ' + ((r && r.why) || 'unknown') + '. Nothing was unlocked.', false);
+        }
       }).catch(function (e) {
         btn.disabled = false;
         payStatus('Payment did not complete: ' + ((e && (e.message || e.error)) || 'unknown'), false);
@@ -149,7 +169,7 @@
       if (typeof window.Pi.init === 'function') {
         try { window.Pi.init({ version: '2.0', sandbox: false }); } catch (e) {}
       }
-      window.Pi.authenticate(['username'], onIncomplete).then(function (auth) {
+      window.Pi.authenticate(['username', 'payments'], onIncomplete).then(function (auth) {
         if (!auth || !auth.accessToken) return;
         return piVerify(auth.accessToken).then(function (d) {
           if (!d || !d.uid) return;

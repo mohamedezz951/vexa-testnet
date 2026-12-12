@@ -70,13 +70,86 @@
       body: JSON.stringify({ accessToken: accessToken })
     }).then(function (r) { return r.json().catch(function () { return {}; }); });
   }
+  /* ---------- test payment (Testnet only) ---------- */
+  var TEST_AMOUNT = 0.01;
+  function payStatus(msg, ok) {
+    var el = document.getElementById('pay-status');
+    if (!el) return;
+    el.textContent = msg;
+    el.className = 'pay-status' + (ok ? ' ok' : '');
+  }
+  function completeOnServer(paymentId, txid) {
+    return fetch('/api/pi/complete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paymentId: paymentId, txid: txid, amount: TEST_AMOUNT, plan: 'test_unlock',
+                             username: (store.piUser && store.piUser.username) || store.name || null })
+    }).then(function (r) { return r.json().catch(function () { return {}; }); });
+  }
+  function approveOnServer(paymentId) {
+    return fetch('/api/pi/approve', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ paymentId: paymentId })
+    }).then(function (r) { return r.json().catch(function () { return {}; }); });
+  }
+  function onIncomplete(payment) {
+    if (!payment || !payment.identifier) return;
+    approveOnServer(payment.identifier).then(function () {
+      var txid = (payment.transaction && payment.transaction.txid) || '';
+      if (!txid) return;
+      return completeOnServer(payment.identifier, txid).then(function () {
+        store.unlocked = true; save();
+      });
+    }).catch(function () {});
+  }
+  function startTestPayment(btn) {
+    if (!window.Pi || typeof window.Pi.createPayment !== 'function') {
+      payStatus('Pi payments only work inside Pi Browser.', false);
+      return;
+    }
+    btn.disabled = true;
+    payStatus('Opening the Pi payment sheet...', true);
+    try {
+      window.Pi.createPayment({
+        amount: TEST_AMOUNT,
+        memo: 'Vexa test unlock (Test-Pi, not a real price)',
+        metadata: { kind: 'test_unlock', app: 'vexa' }
+      }, {
+        onReady: function () { payStatus('Waiting for you to confirm in Pi...', true); },
+        onCancel: function () { btn.disabled = false; payStatus('Payment cancelled. Nothing was charged.', false); },
+        onError: function (err) {
+          btn.disabled = false;
+          payStatus('Payment error: ' + ((err && (err.message || err.error)) || 'unknown'), false);
+        }
+      }).then(function (payment) {
+        var id = payment && (payment.identifier || payment.paymentId);
+        payStatus('Approving on the server...', true);
+        return approveOnServer(id).then(function () {
+          payStatus('Completing on the server...', true);
+          return completeOnServer(id, payment.transaction && payment.transaction.txid);
+        });
+      }).then(function () {
+        store.unlocked = true; save();
+        btn.disabled = false;
+        payStatus('Test payment recorded. Thanks.', true);
+        route();
+      }).catch(function (e) {
+        btn.disabled = false;
+        payStatus('Payment did not complete: ' + ((e && (e.message || e.error)) || 'unknown'), false);
+      });
+    } catch (e) {
+      btn.disabled = false;
+      payStatus('Could not start the payment: ' + ((e && e.message) || 'unknown'), false);
+    }
+  }
   function initPi() {
     if (!window.Pi || typeof window.Pi.authenticate !== 'function') return;
     try {
       if (typeof window.Pi.init === 'function') {
         try { window.Pi.init({ version: '2.0', sandbox: false }); } catch (e) {}
       }
-      window.Pi.authenticate(['username'], function () {}).then(function (auth) {
+      window.Pi.authenticate(['username'], onIncomplete).then(function (auth) {
         if (!auth || !auth.accessToken) return;
         return piVerify(auth.accessToken).then(function (d) {
           if (!d || !d.uid) return;
@@ -531,6 +604,14 @@
     var avgAll = done ? Math.round(sum / done) : 0;
     var s = streak();
 
+    var payCard = '<div class="card" style="margin-bottom:12px">' +
+      '<div class="eyebrow" style="margin:0 0 6px">Test payment (Testnet)</div>' +
+      '<div class="name">Test unlock</div>' +
+      '<div class="sub" style="margin-top:4px">A test charge of ' + TEST_AMOUNT + ' Test-Pi to check the payment flow. This is not the real price and nothing is really charged.</div>' +
+      (store.unlocked ? '<div class="pay-status ok" id="pay-status">Unlocked on this device.</div>'
+                      : '<div class="pay-status" id="pay-status">Not unlocked yet.</div>') +
+      '<button class="btn primary" id="pay-test" style="margin-top:10px">Pay ' + TEST_AMOUNT + ' Test-Pi</button>' +
+      '</div>';
     var nx = nextStep();
     var nextCard = nx
       ? '<a class="card next" href="#/l/' + nx.lang.id + '/' + nx.level + '/' + nx.section.id + '/' + nx.idx + '">' +
@@ -548,6 +629,7 @@
     return '<h1>Progress</h1>' +
       '<p class="lead">Signed in on this device as <b>' + esc(store.name || '\u2014') + '</b>.</p>' +
       nextCard +
+      payCard +
       '<h2>Achievements</h2><div class="badges">' + badgeRow + '</div>' +
       '<div class="grid two" style="margin-bottom:8px">' +
         '<div class="stat"><div class="n">' + done + '</div><div class="l">lessons complete</div></div>' +
@@ -736,6 +818,8 @@
         route();
       };
     }
+    var payBtn = document.getElementById('pay-test');
+    if (payBtn) payBtn.onclick = function () { startTestPayment(payBtn); };
     var reset = document.getElementById('reset');
     if (reset) reset.addEventListener('click', function () {
       if (!confirm('Reset all progress? Your name stays.')) return;

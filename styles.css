@@ -401,3 +401,5 @@ h1{font-size:22px;margin:6px 0 4px}
 .grid.three .card .ring{display:none}
 .grid.three .card .name{min-width:28px}
 .grid.three .card .sub{margin-left:2px!important;white-space:nowrap}
+.pay-status{font-size:12px;color:var(--text-mute);margin-top:6px}
+.pay-status.ok{color:#8fd6a4}

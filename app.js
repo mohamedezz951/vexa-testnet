@@ -191,6 +191,25 @@
       '<div class="sub" style="margin-top:4px">Test-Pi from the app wallet on the Pi Testnet. It is not real Pi, has no value and cannot be spent. One claim per Pi account.</div>' +
       status + button + '</div>';
   }
+  function piAuth(timeoutMs) {
+    /* Pi.authenticate never settles outside Pi Browser, so a claim would sit on
+       "checking" forever. Race it against a timer and say what happened. */
+    return new Promise(function (resolve, reject) {
+      var done = false;
+      var timer = setTimeout(function () {
+        if (done) return;
+        done = true;
+        reject(new Error('Pi did not answer. Open Vexa inside Pi Browser and try again.'));
+      }, timeoutMs);
+      window.Pi.authenticate(['username', 'payments'], onIncomplete).then(function (auth) {
+        if (done) return;
+        done = true; clearTimeout(timer); resolve(auth);
+      }).catch(function (e) {
+        if (done) return;
+        done = true; clearTimeout(timer); reject(e);
+      });
+    });
+  }
   function claimReward(btn) {
     if (!store.piUser || !store.piUser.uid) return;
     if (!window.Pi || typeof window.Pi.authenticate !== 'function') {
@@ -199,7 +218,7 @@
     }
     btn.disabled = true;
     rewardStatus('Checking your Pi sign-in...', true);
-    window.Pi.authenticate(['username', 'payments'], onIncomplete).then(function (auth) {
+    piAuth(12000).then(function (auth) {
       if (!auth || !auth.accessToken) throw new Error('Pi did not return an access token.');
       rewardStatus('Sending ' + REWARD_AMOUNT + ' Test-Pi from the app wallet...', true);
       return postJson('/api/pi/a2u', { accessToken: auth.accessToken, uid: store.piUser.uid });

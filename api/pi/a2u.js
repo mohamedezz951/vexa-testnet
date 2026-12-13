@@ -38,6 +38,15 @@ function clean(v) {
   return String(v || '').replace(/[^\x20-\x7E]/g, '').trim();
 }
 
+function cleanSeed(v) {
+  // Same invisible-character strip, plus the wrapping quotes a pasted value
+  // often carries. A wallet seed never contains a quote, so this only removes
+  // paste debris; a value that is genuinely wrong still fails to derive.
+  let s = clean(v);
+  s = s.replace(/^["'`]+/, '').replace(/["'`]+$/, '').trim();
+  return s;
+}
+
 // The app wallet address behind PI_WALLET_SEED, derived once per running
 // instance and cached against a hash of the seed. Only the public address is
 // ever kept or returned: never the seed, its length or any part of it.
@@ -84,7 +93,7 @@ export default async function handler(req, res) {
     // wallet it would pay from, without spending anything. The address is the
     // app wallet's public key, already visible on-chain; the seed stays here.
     const probeKey = clean(process.env.PI_API_KEY);
-    const probeSeed = clean(process.env.PI_WALLET_SEED);
+    const probeSeed = cleanSeed(process.env.PI_WALLET_SEED);
     const info = { endpoint: 'a2u', network: 'testnet', amount: AMOUNT, ready: false, wallet: null };
     if (probeSeed) {
       info.wallet = walletAddress(probeSeed);
@@ -124,7 +133,7 @@ export default async function handler(req, res) {
   }
 
   // Only a verified user gets to hear about server configuration.
-  const walletSeed = clean(process.env.PI_WALLET_SEED);
+  const walletSeed = cleanSeed(process.env.PI_WALLET_SEED);
   if (!walletSeed) {
     return res.status(503).json({
       error: 'not_configured',

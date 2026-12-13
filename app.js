@@ -163,6 +163,68 @@
       payStatus('Could not start the payment: ' + ((e && e.message) || 'unknown'), false);
     }
   }
+  /* ---------- App-to-User test reward (Testnet only) ---------- */
+  var REWARD_AMOUNT = 0.01;
+  function rewardFor(uid) {
+    var r = store.reward;
+    return (r && r.uid === uid) ? r : null;
+  }
+  function rewardStatus(msg, ok) {
+    var el = document.getElementById('reward-status');
+    if (!el) return;
+    el.textContent = msg;
+    el.className = 'pay-status' + (ok ? ' ok' : '');
+  }
+  function rewardCardHtml() {
+    if (!store.piUser || !store.piUser.uid) return '';
+    var r = rewardFor(store.piUser.uid);
+    var status = r && r.status === 'paid'
+      ? '<div class="pay-status ok" id="reward-status">Sent ' + REWARD_AMOUNT + ' Test-Pi. Transaction ' + esc(String(r.txid || '').slice(0, 12)) + '</div>'
+      : (r && r.status === 'already'
+        ? '<div class="pay-status" id="reward-status">This Pi account already claimed its test reward.</div>'
+        : '<div class="pay-status" id="reward-status">Not claimed yet.</div>');
+    var button = (r && (r.status === 'paid' || r.status === 'already')) ? ''
+      : '<button class="btn gold" id="claim-reward" style="margin-top:10px">Claim your Pi reward</button>';
+    return '<div class="card" style="margin-bottom:12px">' +
+      '<div class="eyebrow" style="margin:0 0 6px">Test network reward</div>' +
+      '<div class="name">' + REWARD_AMOUNT + ' Test-Pi for finishing this lesson</div>' +
+      '<div class="sub" style="margin-top:4px">Test-Pi from the app wallet on the Pi Testnet. It is not real Pi, has no value and cannot be spent. One claim per Pi account.</div>' +
+      status + button + '</div>';
+  }
+  function claimReward(btn) {
+    if (!store.piUser || !store.piUser.uid) return;
+    if (!window.Pi || typeof window.Pi.authenticate !== 'function') {
+      rewardStatus('Pi sign-in only works inside Pi Browser.', false);
+      return;
+    }
+    btn.disabled = true;
+    rewardStatus('Checking your Pi sign-in...', true);
+    window.Pi.authenticate(['username', 'payments'], onIncomplete).then(function (auth) {
+      if (!auth || !auth.accessToken) throw new Error('Pi did not return an access token.');
+      rewardStatus('Sending ' + REWARD_AMOUNT + ' Test-Pi from the app wallet...', true);
+      return postJson('/api/pi/a2u', { accessToken: auth.accessToken, uid: store.piUser.uid });
+    }).then(function (r) {
+      btn.disabled = false;
+      var b = (r && r.body) || {};
+      if (r && r.ok && b.paid) {
+        store.reward = { uid: store.piUser.uid, status: 'paid', paymentId: b.paymentId || '', txid: b.txid || '', at: Date.now() };
+        save();
+        rewardStatus('Sent ' + REWARD_AMOUNT + ' Test-Pi. Transaction ' + String(b.txid || '').slice(0, 12), true);
+        if (btn && btn.parentNode) btn.parentNode.removeChild(btn);
+      } else if (b.error === 'already_paid') {
+        store.reward = { uid: store.piUser.uid, status: 'already', at: Date.now() };
+        save();
+        rewardStatus('This Pi account already claimed its test reward. Nothing was sent twice.', false);
+        if (btn && btn.parentNode) btn.parentNode.removeChild(btn);
+      } else {
+        rewardStatus('No reward sent: ' + (b.message || b.error || ('HTTP ' + ((r && r.status) || '?'))), false);
+      }
+    }).catch(function (e) {
+      btn.disabled = false;
+      rewardStatus('No reward sent: ' + ((e && (e.message || e.error)) || 'unknown'), false);
+    });
+  }
+
   function initPi() {
     if (!window.Pi || typeof window.Pi.authenticate !== 'function') return;
     try {
@@ -686,8 +748,11 @@
       host.innerHTML = '<div class="score"><div class="big">' + score + '%</div><div>' +
         '<div class="lbl">' + (passed ? 'Lesson complete' : 'Not yet') + '</div>' +
         '<div class="sub">' + quizState.correct + ' of ' + qs.length + ' correct' + (passed ? '' : ' \u00B7 60% needed') + '</div></div></div>' +
+        rewardCardHtml() +
         '<div class="btn-row"><button class="btn primary" id="retry">Try again</button></div>' +
         '<div class="btn-row"><a class="btn" href="#/l/' + quizState.lang + '/' + quizState.level + '/' + quizState.section + '" style="text-align:center;display:block">Back to lessons</a></div>';
+      var claim = document.getElementById('claim-reward');
+      if (claim) claim.addEventListener('click', function () { claimReward(claim); });
       document.getElementById('retry').addEventListener('click', function () {
         quizState.i = 0; quizState.correct = 0; quizState.finished = false; quizState.answered = false;
         renderQuiz();

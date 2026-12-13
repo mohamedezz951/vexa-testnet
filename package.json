@@ -1,0 +1,9 @@
+{
+  "name": "vexa-testnet",
+  "private": true,
+  "type": "module",
+  "description": "Vexa language learning app — Pi Testnet build",
+  "dependencies": {
+    "pi-backend": "^0.1.3"
+  }
+}

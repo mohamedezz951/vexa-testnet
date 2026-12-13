@@ -97,7 +97,13 @@ export default async function handler(req, res) {
     const info = { endpoint: 'a2u', network: 'testnet', amount: AMOUNT, ready: false, wallet: null };
     if (probeSeed) {
       info.wallet = walletAddress(probeSeed);
-      if (!info.wallet) info.wallet_error = 'PI_WALLET_SEED is not a valid wallet seed';
+      if (!info.wallet) {
+        // Say which kind of mistake it is, without echoing the value, any part
+        // of it or its length.
+        info.wallet_error = 'PI_WALLET_SEED is not a valid wallet seed';
+        if (/\s/.test(probeSeed)) info.wallet_hint = 'the value contains spaces, so it looks like a word list rather than the wallet key';
+        else if (/^G/.test(probeSeed)) info.wallet_hint = 'the value starts with G, which is a wallet address; the seed is the matching S... key';
+      }
     }
     info.ready = !!(probeKey && info.wallet);
     return res.status(200).json(info);

@@ -175,8 +175,17 @@
     el.textContent = msg;
     el.className = 'pay-status' + (ok ? ' ok' : '');
   }
-  function rewardCardHtml() {
+  function rewardCardHtml(passed) {
     if (!store.piUser || !store.piUser.uid) return '';
+    /* The reward is for passing the lesson, so a failed attempt gets a plain
+       line about it and no claim action. The 60% bar is the one the score
+       screen already uses. */
+    if (!passed) {
+      return '<div class="card" style="margin-bottom:12px">' +
+        '<div class="eyebrow" style="margin:0 0 6px">Test network reward</div>' +
+        '<div class="sub" style="margin-top:0">Pass this lesson (60% or more) to unlock the ' + REWARD_AMOUNT + ' Test-Pi reward. It is Test-Pi on the Pi Testnet: not real Pi, no value.</div>' +
+        '</div>';
+    }
     var r = rewardFor(store.piUser.uid);
     var status = r && r.status === 'paid'
       ? '<div class="pay-status ok" id="reward-status">Sent ' + REWARD_AMOUNT + ' Test-Pi. Transaction ' + esc(String(r.txid || '').slice(0, 12)) + '</div>'
@@ -767,7 +776,7 @@
       host.innerHTML = '<div class="score"><div class="big">' + score + '%</div><div>' +
         '<div class="lbl">' + (passed ? 'Lesson complete' : 'Not yet') + '</div>' +
         '<div class="sub">' + quizState.correct + ' of ' + qs.length + ' correct' + (passed ? '' : ' \u00B7 60% needed') + '</div></div></div>' +
-        rewardCardHtml() +
+        rewardCardHtml(passed) +
         '<div class="btn-row"><button class="btn primary" id="retry">Try again</button></div>' +
         '<div class="btn-row"><a class="btn" href="#/l/' + quizState.lang + '/' + quizState.level + '/' + quizState.section + '" style="text-align:center;display:block">Back to lessons</a></div>';
       var claim = document.getElementById('claim-reward');

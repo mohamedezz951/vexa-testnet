@@ -175,17 +175,11 @@
     el.textContent = msg;
     el.className = 'pay-status' + (ok ? ' ok' : '');
   }
-  function rewardCardHtml(passed) {
+  function rewardCardHtml() {
+    /* Shown to any signed-in Pi user who has opened a lesson: trying the
+       lessons is enough, no quiz or score needed. One claim per Pi account,
+       enforced on the server. */
     if (!store.piUser || !store.piUser.uid) return '';
-    /* The reward is for passing the lesson, so a failed attempt gets a plain
-       line about it and no claim action. The 60% bar is the one the score
-       screen already uses. */
-    if (!passed) {
-      return '<div class="card" style="margin-bottom:12px">' +
-        '<div class="eyebrow" style="margin:0 0 6px">Test network reward</div>' +
-        '<div class="sub" style="margin-top:0">Pass this lesson (60% or more) to unlock the ' + REWARD_AMOUNT + ' Test-Pi reward. It is Test-Pi on the Pi Testnet: not real Pi, no value.</div>' +
-        '</div>';
-    }
     var r = rewardFor(store.piUser.uid);
     var status = r && r.status === 'paid'
       ? '<div class="pay-status ok" id="reward-status">Sent ' + REWARD_AMOUNT + ' Test-Pi. Transaction ' + esc(String(r.txid || '').slice(0, 12)) + '</div>'
@@ -196,8 +190,8 @@
       : '<button class="btn gold" id="claim-reward" style="margin-top:10px">Claim your Pi reward</button>';
     return '<div class="card" style="margin-bottom:12px">' +
       '<div class="eyebrow" style="margin:0 0 6px">Test network reward</div>' +
-      '<div class="name">' + REWARD_AMOUNT + ' Test-Pi for finishing this lesson</div>' +
-      '<div class="sub" style="margin-top:4px">Test-Pi from the app wallet on the Pi Testnet. It is not real Pi, has no value and cannot be spent. One claim per Pi account.</div>' +
+      '<div class="name">' + REWARD_AMOUNT + ' Test-Pi for trying the lessons</div>' +
+      '<div class="sub" style="margin-top:4px">A small Test-Pi reward for trying the lessons, once per Pi account. This is test money: it is not real Pi, has no value and cannot be spent.</div>' +
       status + button + '</div>';
   }
   function piAuth(timeoutMs) {
@@ -661,6 +655,7 @@
     var l = LANGS.filter(function (x) { return x.id === id; })[0];
     var les = lessons(id, lv, sec)[idx];
     if (!l || !les) return notFound();
+    if (!store.opened) { store.opened = true; save(); }
     var rtlClass = l.rtl ? ' rtl' : '';
     var body = '<div class="lesson-body' + rtlClass + '">' +
       '<p>' + esc(les.intro) + '</p>' +
@@ -676,6 +671,7 @@
       '<div class="eyebrow">' + esc(l.name) + ' \u00B7 ' + lv + '</div>' +
       '<h1>' + esc(les.t) + '</h1>' +
       body +
+      rewardCardHtml() +
       '<div id="quiz"></div>';
   }
 
@@ -776,11 +772,8 @@
       host.innerHTML = '<div class="score"><div class="big">' + score + '%</div><div>' +
         '<div class="lbl">' + (passed ? 'Lesson complete' : 'Not yet') + '</div>' +
         '<div class="sub">' + quizState.correct + ' of ' + qs.length + ' correct' + (passed ? '' : ' \u00B7 60% needed') + '</div></div></div>' +
-        rewardCardHtml(passed) +
         '<div class="btn-row"><button class="btn primary" id="retry">Try again</button></div>' +
         '<div class="btn-row"><a class="btn" href="#/l/' + quizState.lang + '/' + quizState.level + '/' + quizState.section + '" style="text-align:center;display:block">Back to lessons</a></div>';
-      var claim = document.getElementById('claim-reward');
-      if (claim) claim.addEventListener('click', function () { claimReward(claim); });
       document.getElementById('retry').addEventListener('click', function () {
         quizState.i = 0; quizState.correct = 0; quizState.finished = false; quizState.answered = false;
         renderQuiz();
@@ -933,6 +926,8 @@
     }
     var payBtn = document.getElementById('pay-test');
     if (payBtn) payBtn.onclick = function () { startTestPayment(payBtn); };
+    var claimBtn = document.getElementById('claim-reward');
+    if (claimBtn) claimBtn.addEventListener('click', function () { claimReward(claimBtn); });
     var reset = document.getElementById('reset');
     if (reset) reset.addEventListener('click', function () {
       if (!confirm('Reset all progress? Your name stays.')) return;

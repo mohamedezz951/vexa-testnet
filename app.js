@@ -175,11 +175,17 @@
     el.textContent = msg;
     el.className = 'pay-status' + (ok ? ' ok' : '');
   }
-  function rewardCardHtml() {
-    /* Shown to any signed-in Pi user who has opened a lesson: trying the
-       lessons is enough, no quiz or score needed. One claim per Pi account,
-       enforced on the server. */
+  function rewardCardHtml(lang, level, section, idx) {
+    var current = quizState && quizState.lang === lang && quizState.level === level &&
+      quizState.section === section && quizState.idx === Number(idx) && quizState.finished;
+    var lessonRec = rec(lang, level, section, idx);
+    var passed = current
+      ? Math.round((quizState.correct / quizState.les.quiz.length) * 100) >= 60
+      : !!(lessonRec && lessonRec.best >= 60);
     if (!store.piUser || !store.piUser.uid) return '';
+    if (!passed) {
+      return '<p class="muted" id="reward-gate-note">Reward unlocks when you pass this lesson (60% or more). This is Test-Pi on the Pi Testnet and has no value.</p>';
+    }
     var r = rewardFor(store.piUser.uid);
     var status = r && r.status === 'paid'
       ? '<div class="pay-status ok" id="reward-status">Sent ' + REWARD_AMOUNT + ' Test-Pi. Transaction ' + esc(String(r.txid || '').slice(0, 12)) + '</div>'
@@ -190,9 +196,13 @@
       : '<button class="btn gold" id="claim-reward" style="margin-top:10px">Claim your Pi reward</button>';
     return '<div class="card" style="margin-bottom:12px">' +
       '<div class="eyebrow" style="margin:0 0 6px">Test network reward</div>' +
-      '<div class="name">' + REWARD_AMOUNT + ' Test-Pi for trying the lessons</div>' +
-      '<div class="sub" style="margin-top:4px">A small Test-Pi reward for trying the lessons, once per Pi account. This is test money: it is not real Pi, has no value and cannot be spent.</div>' +
+      '<div class="name">' + REWARD_AMOUNT + ' Test-Pi for passing the lesson</div>' +
+      '<div class="sub" style="margin-top:4px">Test-Pi on the Pi Testnet. This is test money, has no value and cannot be spent.</div>' +
       status + button + '</div>';
+  }
+  function bindRewardButton() {
+    var claimBtn = document.getElementById('claim-reward');
+    if (claimBtn) claimBtn.addEventListener('click', function () { claimReward(claimBtn); });
   }
   function piAuth(timeoutMs) {
     /* Pi.authenticate never settles outside Pi Browser, so a claim would sit on
@@ -671,7 +681,7 @@
       '<div class="eyebrow">' + esc(l.name) + ' \u00B7 ' + lv + '</div>' +
       '<h1>' + esc(les.t) + '</h1>' +
       body +
-      rewardCardHtml() +
+      '<div id="reward-slot">' + rewardCardHtml(id, lv, sec, idx) + '</div>' +
       '<div id="quiz"></div>';
   }
 
@@ -862,6 +872,11 @@
       markDay();
       syncBadges();
       save();
+      var rewardSlot = document.getElementById('reward-slot');
+      if (rewardSlot) {
+        rewardSlot.innerHTML = rewardCardHtml(quizState.lang, quizState.level, quizState.section, quizState.idx);
+        bindRewardButton();
+      }
       renderQuiz();
     });
   }
@@ -926,8 +941,7 @@
     }
     var payBtn = document.getElementById('pay-test');
     if (payBtn) payBtn.onclick = function () { startTestPayment(payBtn); };
-    var claimBtn = document.getElementById('claim-reward');
-    if (claimBtn) claimBtn.addEventListener('click', function () { claimReward(claimBtn); });
+    bindRewardButton();
     var reset = document.getElementById('reset');
     if (reset) reset.addEventListener('click', function () {
       if (!confirm('Reset all progress? Your name stays.')) return;

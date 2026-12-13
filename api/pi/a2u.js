@@ -16,6 +16,7 @@
 // pi-backend (the official Node SDK) does those three steps.
 
 import * as piBackend from 'pi-backend';
+import { createHash } from 'node:crypto';
 
 // pi-backend is CommonJS with a default export; resolve the class across both
 // module shapes so this file works whether Vercel keeps it ESM or bundles it.
@@ -35,6 +36,22 @@ function clean(v) {
   // Env values have picked up invisible characters before (a U+200F at the
   // start of PI_SECRET_KEY broke fetch headers), so strip anything non-ASCII.
   return String(v || '').replace(/[^\x20-\x7E]/g, '').trim();
+}
+
+// The app wallet address behind PI_WALLET_SEED, derived once per running
+// instance and cached against a hash of the seed. Only the public address is
+// ever kept or returned: never the seed, its length or any part of it.
+let walletCache = null;
+function walletAddress(seed) {
+  const key = createHash('sha256').update(seed).digest('hex');
+  if (walletCache && walletCache.key === key) return walletCache.address;
+  try {
+    const address = new PiNetwork('', seed).myKeypair.publicKey();
+    walletCache = { key: key, address: address };
+    return address;
+  } catch (e) {
+    return null;
+  }
 }
 
 async function verifyToken(apiKey, token) {
@@ -63,14 +80,18 @@ async function verifyToken(apiKey, token) {
 
 export default async function handler(req, res) {
   if (req.method === 'GET') {
-    // Readiness probe: says whether the reward can actually pay, without
-    // spending anything. No secrets, just whether the two env values exist.
-    return res.status(200).json({
-      endpoint: 'a2u',
-      network: 'testnet',
-      amount: AMOUNT,
-      ready: !!(clean(process.env.PI_API_KEY) && clean(process.env.PI_WALLET_SEED))
-    });
+    // Readiness probe: says whether the reward can actually pay, and which
+    // wallet it would pay from, without spending anything. The address is the
+    // app wallet's public key, already visible on-chain; the seed stays here.
+    const probeKey = clean(process.env.PI_API_KEY);
+    const probeSeed = clean(process.env.PI_WALLET_SEED);
+    const info = { endpoint: 'a2u', network: 'testnet', amount: AMOUNT, ready: false, wallet: null };
+    if (probeSeed) {
+      info.wallet = walletAddress(probeSeed);
+      if (!info.wallet) info.wallet_error = 'PI_WALLET_SEED is not a valid wallet seed';
+    }
+    info.ready = !!(probeKey && info.wallet);
+    return res.status(200).json(info);
   }
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method Not Allowed' });

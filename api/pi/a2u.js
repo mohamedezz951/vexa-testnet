@@ -62,6 +62,16 @@ async function verifyToken(apiKey, token) {
 }
 
 export default async function handler(req, res) {
+  if (req.method === 'GET') {
+    // Readiness probe: says whether the reward can actually pay, without
+    // spending anything. No secrets, just whether the two env values exist.
+    return res.status(200).json({
+      endpoint: 'a2u',
+      network: 'testnet',
+      amount: AMOUNT,
+      ready: !!(clean(process.env.PI_API_KEY) && clean(process.env.PI_WALLET_SEED))
+    });
+  }
   if (req.method !== 'POST') {
     return res.status(405).json({ error: 'Method Not Allowed' });
   }

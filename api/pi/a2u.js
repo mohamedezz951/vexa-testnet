@@ -70,14 +70,6 @@ export default async function handler(req, res) {
   if (!apiKey) {
     return res.status(503).json({ error: 'not_configured', message: 'PI_API_KEY is not set on this deployment' });
   }
-  const walletSeed = clean(process.env.PI_WALLET_SEED);
-  if (!walletSeed) {
-    return res.status(503).json({
-      error: 'not_configured',
-      message: 'PI_WALLET_SEED is not set on this deployment, so the app wallet cannot pay.'
-    });
-  }
-
   let body = req.body;
   if (typeof body === 'string') {
     try { body = JSON.parse(body || '{}'); } catch (e) { body = {}; }
@@ -98,6 +90,15 @@ export default async function handler(req, res) {
 
   if (body.uid && String(body.uid) !== uid) {
     return res.status(403).json({ error: 'uid_mismatch', message: 'The token does not belong to that uid.' });
+  }
+
+  // Only a verified user gets to hear about server configuration.
+  const walletSeed = clean(process.env.PI_WALLET_SEED);
+  if (!walletSeed) {
+    return res.status(503).json({
+      error: 'not_configured',
+      message: 'PI_WALLET_SEED is not set on this deployment, so the app wallet cannot pay.'
+    });
   }
 
   if (paid.has(uid)) {

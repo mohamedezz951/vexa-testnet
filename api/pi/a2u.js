@@ -197,6 +197,8 @@ export default async function handler(req, res) {
 
   inFlight.add(uid);
   let paymentId = '';
+  let txid = '';
+  let step = 'create';
   try {
     const pi = new PiNetwork(apiKey, walletSeed);
     paymentId = await pi.createPayment({
@@ -206,7 +208,9 @@ export default async function handler(req, res) {
       uid: uid
     });
 
-    const txid = await pi.submitPayment(paymentId);
+    step = 'submit';
+    txid = await pi.submitPayment(paymentId);
+    step = 'complete';
 
     // pi-backend's completePayment swallows API errors, so confirm the payment
     // is actually completed instead of trusting the call.
@@ -241,12 +245,25 @@ export default async function handler(req, res) {
     });
   } catch (err) {
     const raw = String((err && (err.message || err)) || 'unknown');
+    // Name the step and repeat Pi's own answer, so a failure says which call
+    // was rejected and why instead of just "401". No key or seed goes in here.
+    const piResponse = err && err.response;
+    const piStatus = piResponse && piResponse.status;
+    let piMessage = '';
+    if (piResponse && piResponse.data) {
+      const data = piResponse.data;
+      piMessage = String(typeof data === 'string' ? data : JSON.stringify(data)).slice(0, 300);
+    }
     // A bad seed fails at construction; that is a configuration problem, not a
     // payment problem, and it must not look like the user did something wrong.
     const config = /seed|checksum|Keypair|private/i.test(raw);
     return res.status(config ? 503 : 502).json({
       error: config ? 'wallet_config_error' : 'a2u_failed',
+      step: step,
+      pi_status: piStatus || undefined,
+      pi_message: piMessage || undefined,
       paymentId: paymentId || undefined,
+      txid: txid || undefined,
       message: raw.slice(0, 300)
     });
   } finally {

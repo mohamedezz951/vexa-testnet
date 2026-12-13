@@ -41,26 +41,49 @@ function clean(v) {
 function cleanSeed(v) {
   // Same invisible-character strip, plus the wrapping quotes a pasted value
   // often carries. A wallet seed never contains a quote, so this only removes
-  // paste debris; a value that is genuinely wrong still fails to derive.
+  // paste debris.
   let s = clean(v);
   s = s.replace(/^["'`]+/, '').replace(/["'`]+$/, '').trim();
   return s;
 }
 
-// The app wallet address behind PI_WALLET_SEED, derived once per running
-// instance and cached against a hash of the seed. Only the public address is
-// ever kept or returned: never the seed, its length or any part of it.
+// A pasted value arrives with formatting noise: line breaks instead of spaces,
+// stray quotes, sometimes lowercased. These are the shapes worth trying, in
+// order. Note that a real wallet seed is ONE token of 56 characters starting
+// with S, not a word list, so the uppercase and space-joined variants only help
+// a single-token value that was mangled; a word list still fails to derive.
+function seedCandidates(raw) {
+  const base = cleanSeed(raw);
+  const collapsed = base.replace(/\s+/g, ' ');
+  const joined = base.replace(/\s+/g, '');
+  const out = [];
+  [base, collapsed, joined].forEach(function (c) {
+    if (!c) return;
+    if (out.indexOf(c) < 0) out.push(c);
+    const upper = c.toUpperCase();
+    if (upper !== c && out.indexOf(upper) < 0) out.push(upper);
+  });
+  return out;
+}
+
+// The app wallet behind PI_WALLET_SEED: which candidate actually derives, and
+// the public address it belongs to. Cached against a hash of the raw value, so
+// the probe stays cheap and the seed is never stored or returned. Only the
+// public address ever leaves this function.
 let walletCache = null;
-function walletAddress(seed) {
-  const key = createHash('sha256').update(seed).digest('hex');
-  if (walletCache && walletCache.key === key) return walletCache.address;
-  try {
-    const address = new PiNetwork('', seed).myKeypair.publicKey();
-    walletCache = { key: key, address: address };
-    return address;
-  } catch (e) {
-    return null;
+function resolveWallet(raw) {
+  const key = createHash('sha256').update(String(raw || '')).digest('hex');
+  if (walletCache && walletCache.key === key) return walletCache;
+  let found = { key: key, seed: null, address: null };
+  for (const candidate of seedCandidates(raw)) {
+    try {
+      const address = new PiNetwork('', candidate).myKeypair.publicKey();
+      found = { key: key, seed: candidate, address: address };
+      break;
+    } catch (e) {}
   }
+  walletCache = found;
+  return found;
 }
 
 async function verifyToken(apiKey, token) {
@@ -89,20 +112,31 @@ async function verifyToken(apiKey, token) {
 
 export default async function handler(req, res) {
   if (req.method === 'GET') {
-    // Readiness probe: says whether the reward can actually pay, and which
-    // wallet it would pay from, without spending anything. The address is the
-    // app wallet's public key, already visible on-chain; the seed stays here.
+    // Readiness probe: whether the reward can actually pay, from which wallet,
+    // and what shape the stored seed has. Never the seed, any part of it, or
+    // any of its words.
     const probeKey = clean(process.env.PI_API_KEY);
-    const probeSeed = cleanSeed(process.env.PI_WALLET_SEED);
-    const info = { endpoint: 'a2u', network: 'testnet', amount: AMOUNT, ready: false, wallet: null };
-    if (probeSeed) {
-      info.wallet = walletAddress(probeSeed);
-      if (!info.wallet) {
-        // Say which kind of mistake it is, without echoing the value, any part
-        // of it or its length.
-        info.wallet_error = 'PI_WALLET_SEED is not a valid wallet seed';
-        if (/\s/.test(probeSeed)) info.wallet_hint = 'the value contains spaces, so it looks like a word list rather than the wallet key';
-        else if (/^G/.test(probeSeed)) info.wallet_hint = 'the value starts with G, which is a wallet address; the seed is the matching S... key';
+    const rawSeed = cleanSeed(process.env.PI_WALLET_SEED);
+    const info = {
+      endpoint: 'a2u',
+      network: 'testnet',
+      amount: AMOUNT,
+      ready: false,
+      wallet: null,
+      words: rawSeed ? rawSeed.split(/\s+/).filter(Boolean).length : 0
+    };
+    if (rawSeed) {
+      const wallet = resolveWallet(rawSeed);
+      info.wallet = wallet.address;
+      if (!wallet.address) {
+        info.wallet_error = 'PI_WALLET_SEED does not derive a wallet';
+        if (info.words > 1) {
+          info.wallet_hint = 'the value is a word list; PI_WALLET_SEED needs the wallet key (one token starting with S)';
+        } else if (/^G/.test(rawSeed)) {
+          info.wallet_hint = 'the value starts with G, which is a wallet address; the seed is the matching S... key';
+        } else {
+          info.wallet_hint = 'the value is one token but not a valid wallet key';
+        }
       }
     }
     info.ready = !!(probeKey && info.wallet);
@@ -139,13 +173,14 @@ export default async function handler(req, res) {
   }
 
   // Only a verified user gets to hear about server configuration.
-  const walletSeed = cleanSeed(process.env.PI_WALLET_SEED);
-  if (!walletSeed) {
+  const wallet = resolveWallet(process.env.PI_WALLET_SEED);
+  if (!wallet.seed) {
     return res.status(503).json({
       error: 'not_configured',
-      message: 'PI_WALLET_SEED is not set on this deployment, so the app wallet cannot pay.'
+      message: 'The app wallet seed is missing or does not derive a wallet, so the app cannot pay.'
     });
   }
+  const walletSeed = wallet.seed;
 
   if (paid.has(uid)) {
     return res.status(409).json({

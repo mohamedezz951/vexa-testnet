@@ -204,7 +204,7 @@
         done = true;
         reject(new Error('Pi did not answer. Open Vexa inside Pi Browser and try again.'));
       }, timeoutMs);
-      window.Pi.authenticate(['username', 'payments'], onIncomplete).then(function (auth) {
+      window.Pi.authenticate(['username', 'payments', 'wallet_address'], onIncomplete).then(function (auth) {
         if (done) return;
         done = true; clearTimeout(timer); resolve(auth);
       }).catch(function (e) {
@@ -253,7 +253,7 @@
       if (typeof window.Pi.init === 'function') {
         try { window.Pi.init({ version: '2.0', sandbox: false }); } catch (e) {}
       }
-      window.Pi.authenticate(['username', 'payments'], onIncomplete).then(function (auth) {
+      window.Pi.authenticate(['username', 'payments', 'wallet_address'], onIncomplete).then(function (auth) {
         if (!auth || !auth.accessToken) return;
         return piVerify(auth.accessToken).then(function (d) {
           if (!d || !d.uid) return;

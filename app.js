@@ -297,23 +297,106 @@
     });
   }
 
-  function initPi() {
-    if (!window.Pi || typeof window.Pi.authenticate !== 'function') return;
+  /* ---------- Pi sign-in: the same card the mainnet app shows ---------- */
+  var signingIn = false;   /* display state: button label and disabled flag */
+  var authPending = false; /* a real Pi authenticate call is in flight */
+  var signInGuard = null;
+  var noticeTimer = null;
+
+  function setNotice(msg, ms) {
+    var n = document.getElementById('notice');
+    if (!n) return;
+    clearTimeout(noticeTimer);
+    if (msg) {
+      n.textContent = msg;
+      n.hidden = false;
+      if (ms) noticeTimer = setTimeout(function () { setNotice(''); }, ms);
+    } else {
+      n.textContent = '';
+      n.hidden = true;
+    }
+  }
+
+  function renderWho() {
+    var whoEl = document.getElementById('who');
+    if (whoEl) whoEl.textContent = signedInName();
+    var btn = document.getElementById('signin');
+    if (btn) {
+      btn.disabled = signingIn;
+      btn.textContent = signingIn ? 'Signing in\u2026' : 'Sign in with Pi';
+    }
+  }
+
+  function signIn() {
+    setNotice('');
+    if (!window.Pi || typeof window.Pi.authenticate !== 'function') {
+      setNotice('Signing in with Pi happens inside the Pi Browser app. Open Vexa there to use your Pi account. The lessons keep working here as a guest.');
+      return;
+    }
+    if (authPending) {
+      /* One call at a time: never start a second authenticate while one is open. */
+      setNotice('Pi is still waiting for an answer. If no Pi window opened, sign in from inside the Pi Browser app. The lessons keep working as a guest.');
+      return;
+    }
+    authPending = true;
+    signingIn = true;
+    renderWho();
+
+    var done = false;
+    clearTimeout(signInGuard);
+    signInGuard = setTimeout(function () {
+      if (done) return;
+      /* Display only. The Pi sign-in call keeps running untouched: nothing is
+         cancelled, rejected, aborted or changed here. If it answers later, the
+         sign-in still completes and clears this notice. */
+      signingIn = false;
+      renderWho();
+      setNotice('Pi has not answered yet. If no Pi window opened, sign in from inside the Pi Browser app. The lessons keep working as a guest.');
+    }, 20000);
+
+    var finish = function () {
+      done = true;
+      clearTimeout(signInGuard);
+      authPending = false;
+      signingIn = false;
+      renderWho();
+    };
+
+    var init = Promise.resolve();
     try {
       if (typeof window.Pi.init === 'function') {
-        try { window.Pi.init({ version: '2.0', sandbox: false }); } catch (e) {}
+        init = Promise.resolve(window.Pi.init({ version: '2.0', sandbox: false }));
       }
-      window.Pi.authenticate(['username', 'payments', 'wallet_address'], onIncomplete).then(function (auth) {
-        if (!auth || !auth.accessToken) return;
-        return piVerify(auth.accessToken).then(function (d) {
-          if (!d || !d.uid) return;
-          store.piUser = { uid: String(d.uid), username: d.username || '' };
-          switchIdentity();
-          save();
-          route();
-        });
-      }).catch(function () {});
     } catch (e) {}
+    init.then(function () {
+      /* Testnet asks for payments and wallet_address as well, so the test reward can be sent */
+      return window.Pi.authenticate(['username', 'payments', 'wallet_address'], onIncomplete);
+    }).then(function (auth) {
+      if (!auth || !auth.accessToken) throw { stage: 'auth' };
+      return piVerify(auth.accessToken).then(function (res) {
+        if (!res || !res.uid) throw { stage: 'verify' };
+        store.piUser = { uid: String(res.uid), username: res.username || '' };
+        switchIdentity();
+        save();
+        route();
+      });
+    }).catch(function (err) {
+      var stage = err && err.stage;
+      setNotice(stage === 'verify'
+        ? 'Pi could not verify this account just now. Try again in a moment. The lessons keep working as a guest.'
+        : 'Sign-in was not completed. The lessons keep working as a guest.');
+    }).then(finish, finish);
+  }
+
+  function signInCard() {
+    if (store.piUser && store.piUser.uid) return '';
+    return '<div class="card signin">' +
+      '<div class="name">Sign in with Pi</div>' +
+      '<div class="sub">Guest: lessons and progress work with no account. Everything stays in this browser.</div>' +
+      '<div class="sub">Pi: progress is kept for your verified Pi account, in this browser on this device.</div>' +
+      '<div class="sub tiny">Progress is not uploaded to a server in this version.</div>' +
+      '<button class="btn primary" id="signin" type="button" style="margin-top:12px">Sign in with Pi</button>' +
+      '</div>';
   }
 
   function data(lang) { return (window.VEXA && window.VEXA[lang]) || null; }
@@ -640,6 +723,7 @@
     return '<div class="eyebrow">Your languages</div>' +
       '<h1>Hi ' + esc(store.name || 'there') + '</h1>' +
       '<p class="lead">Pick a language. Every lesson ends with a short quiz; 60% or more marks it complete.</p>' +
+      signInCard() +
       '<div class="grid two">' + cards + '</div>' +
       (s > 1 ? '<p class="lead" style="margin-top:20px">' + s + ' days in a row. Keep it going.</p>' : '');
   }
@@ -798,6 +882,7 @@
       (misses ? '<ul class="list">' + misses + '</ul>' : '<p class="muted">No mistakes recorded yet. Anything you get wrong shows up here.</p>') +
       '<h2>Recent activity</h2>' +
       (recent ? '<ul class="list">' + recent + '</ul>' : '<p class="muted">No lessons finished yet.</p>') +
+      signInCard() +
       '<div class="btn-row"><button class="btn" id="reset">Reset all progress</button></div>';
   }
 
@@ -958,7 +1043,7 @@
 
     view.innerHTML = html;
     view.setAttribute('data-lang', parts[1] || 'en');
-    who.textContent = signedInName();
+    renderWho();
     var xpEl = document.getElementById('xp');
     if (xpEl) xpEl.textContent = (store.xp || 0) + ' XP';
     var s = streak();
@@ -979,6 +1064,8 @@
         route();
       };
     }
+    var signinBtn = document.getElementById('signin');
+    if (signinBtn) signinBtn.addEventListener('click', signIn);
     var payBtn = document.getElementById('pay-test');
     if (payBtn) payBtn.onclick = function () { startTestPayment(payBtn); };
     bindRewardButton();
@@ -1014,5 +1101,4 @@
   window.addEventListener('hashchange', route);
   syncBadges();
   route();
-  initPi();
 })();

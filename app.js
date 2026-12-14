@@ -721,7 +721,7 @@
     }).join('');
     var s = streak();
     return '<div class="eyebrow">Your languages</div>' +
-      '<h1>Hi ' + esc(store.name || 'there') + '</h1>' +
+      '<h1>Hi ' + esc(signedInName() || 'there') + '</h1>' +
       '<p class="lead">Pick a language. Every lesson ends with a short quiz; 60% or more marks it complete.</p>' +
       signInCard() +
       '<div class="grid two">' + cards + '</div>' +
@@ -867,7 +867,9 @@
     }).join('');
 
     return '<h1>Progress</h1>' +
-      '<p class="lead">Signed in on this device as <b>' + esc(store.name || '\u2014') + '</b>.</p>' +
+      (signedInName()
+        ? '<p class="lead">Signed in on this device as <b>' + esc(signedInName()) + '</b>.</p>'
+        : '<p class="lead">Using Vexa as a guest. Progress is saved in this browser on this device.</p>') +
       nextCard +
       payCard +
       '<h2>Achievements</h2><div class="badges">' + badgeRow + '</div>' +
@@ -1071,7 +1073,7 @@
     bindRewardButton();
     var reset = document.getElementById('reset');
     if (reset) reset.addEventListener('click', function () {
-      if (!confirm('Reset all progress? Your name stays.')) return;
+      if (!confirm('Reset all progress?')) return;
       store.p = {}; store.recent = []; store.mistakes = []; store.days = []; save(); route();
     });
     if (parts.length === 5) {
@@ -1081,22 +1083,6 @@
     }
     window.scrollTo(0, 0);
   }
-
-  /* ---------- gate ---------- */
-  var gate = document.getElementById('gate');
-  var gateForm = document.getElementById('gate-form');
-  var gateName = document.getElementById('gate-name');
-  if (!signedInName()) gate.hidden = false;
-  gateForm.addEventListener('submit', function (e) {
-    e.preventDefault();
-    var n = (gateName.value || '').trim();
-    if (!n) return;
-    store.name = n.slice(0, 24);
-    switchIdentity();
-    save();
-    gate.hidden = true;
-    route();
-  });
 
   window.addEventListener('hashchange', route);
   syncBadges();

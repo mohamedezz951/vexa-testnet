@@ -235,20 +235,20 @@
       : !!(lessonRec && lessonRec.best >= 60);
     if (!store.piUser || !store.piUser.uid) return '';
     if (!passed) {
-      return '<p class="muted" id="reward-gate-note">Reward unlocks when you pass this lesson (60% or more). This is Test-Pi on the Pi Testnet and has no value.</p>';
+      return '<p class="muted" id="reward-gate-note">Reward unlocks when you pass this lesson (60% or more). It is paid in Test-Pi (test-\u03c0), which is not real Pi, has no monetary value and cannot be transferred to Pi Mainnet.</p>';
     }
     var r = rewardFor(store.piUser.uid);
     var status = r && r.status === 'paid'
-      ? '<div class="pay-status ok" id="reward-status">Sent ' + REWARD_AMOUNT + ' Test-Pi. Transaction ' + esc(String(r.txid || '').slice(0, 12)) + '</div>'
+      ? '<div class="pay-status ok" id="reward-status">Sent ' + REWARD_AMOUNT + ' Test-Pi (test-\u03c0). Transaction ' + esc(String(r.txid || '').slice(0, 12)) + '</div>'
       : (r && r.status === 'already'
         ? '<div class="pay-status" id="reward-status">This Pi account already claimed its test reward.</div>'
         : '<div class="pay-status" id="reward-status">Not claimed yet.</div>');
     var button = (r && (r.status === 'paid' || r.status === 'already')) ? ''
       : '<button class="btn gold" id="claim-reward" style="margin-top:10px">Claim your Pi reward</button>';
     return '<div class="card" style="margin-bottom:12px">' +
-      '<div class="eyebrow" style="margin:0 0 6px">Test network reward</div>' +
-      '<div class="name">' + REWARD_AMOUNT + ' Test-Pi for passing the lesson</div>' +
-      '<div class="sub" style="margin-top:4px">Test-Pi on the Pi Testnet. This is test money, has no value and cannot be spent.</div>' +
+      '<div class="eyebrow" style="margin:0 0 6px">Testnet reward</div>' +
+      '<div class="name">' + REWARD_AMOUNT + ' Test-Pi (test-\u03c0) for passing the lesson</div>' +
+      '<div class="sub" style="margin-top:4px">Test-Pi (test-\u03c0) is not real Pi. It has no monetary value, it cannot be transferred to Pi Mainnet, and Pi resets the Testnet periodically, so Testnet balances can disappear. One reward per verified Pi account.</div>' +
       status + button + '</div>';
   }
   function bindRewardButton() {
@@ -284,15 +284,15 @@
     rewardStatus('Checking your Pi sign-in...', true);
     piAuth(12000).then(function (auth) {
       if (!auth || !auth.accessToken) throw new Error('Pi did not return an access token.');
-      rewardStatus('Sending ' + REWARD_AMOUNT + ' Test-Pi from the app wallet...', true);
-      return postJson('/api/pi/a2u', { accessToken: auth.accessToken, uid: store.piUser.uid });
+      rewardStatus('Sending ' + REWARD_AMOUNT + ' Test-Pi (test-\u03c0) from the app wallet...', true);
+      return postJson('/api/pi/a2u', { accessToken: auth.accessToken });
     }).then(function (r) {
       btn.disabled = false;
       var b = (r && r.body) || {};
       if (r && r.ok && b.paid) {
         store.reward = { uid: store.piUser.uid, status: 'paid', paymentId: b.paymentId || '', txid: b.txid || '', at: Date.now() };
         save();
-        rewardStatus('Sent ' + REWARD_AMOUNT + ' Test-Pi. Transaction ' + String(b.txid || '').slice(0, 12), true);
+        rewardStatus('Sent ' + REWARD_AMOUNT + ' Test-Pi (test-\u03c0). Transaction ' + String(b.txid || '').slice(0, 12), true);
         if (btn && btn.parentNode) btn.parentNode.removeChild(btn);
       } else if (b.error === 'already_paid') {
         store.reward = { uid: store.piUser.uid, status: 'already', at: Date.now() };
@@ -858,10 +858,10 @@
     var payCard = '<div class="card" style="margin-bottom:12px">' +
       '<div class="eyebrow" style="margin:0 0 6px">Test payment (Testnet)</div>' +
       '<div class="name">Test unlock</div>' +
-      '<div class="sub" style="margin-top:4px">A test charge of ' + TEST_AMOUNT + ' Test-Pi to check the payment flow. This is not the real price and nothing is really charged.</div>' +
+      '<div class="sub" style="margin-top:4px">A test charge of ' + TEST_AMOUNT + ' Test-Pi (test-\u03c0) to check the payment flow. It is not real Pi, has no monetary value and nothing is really charged.</div>' +
       (store.unlocked ? '<div class="pay-status ok" id="pay-status">Unlocked on this device.</div>'
                       : '<div class="pay-status" id="pay-status">Not unlocked yet.</div>') +
-      '<button class="btn primary" id="pay-test" style="margin-top:10px">Pay ' + TEST_AMOUNT + ' Test-Pi</button>' +
+      '<button class="btn primary" id="pay-test" style="margin-top:10px">Pay ' + TEST_AMOUNT + ' Test-Pi (test-\u03c0)</button>' +
       '</div>';
     var nx = nextStep();
     var nextCard = nx

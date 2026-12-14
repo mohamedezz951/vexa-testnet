@@ -110,6 +110,143 @@ async function verifyToken(apiKey, token) {
   return { ok: false, status: last.status, message: last.message };
 }
 
+// ---- one send at a time, and the payment id kept before it is submitted ----
+// Pi's A2U flow is three calls: create the payment, submit the blockchain
+// transaction, complete it. Two sends at once would race the app wallet, and
+// losing the payment id between create and submit leaves a payment that can
+// never be completed. So sends are serialised, and every payment id is
+// recorded before its transaction is submitted. That record lives in memory
+// only, like the paid list, and resets when the instance restarts.
+let sendQueue = Promise.resolve();
+function serialised(fn) {
+  const run = sendQueue.then(fn, fn);
+  sendQueue = run.then(function () {}, function () {});
+  return run;
+}
+
+const ledger = new Map(); // paymentId -> { uid, txid, status, at }
+
+function recordPayment(uid, paymentId, status, txid) {
+  if (!paymentId) return;
+  const prev = ledger.get(paymentId) || {};
+  ledger.set(paymentId, {
+    paymentId: paymentId,
+    uid: uid,
+    txid: txid || prev.txid || '',
+    status: status,
+    at: Date.now()
+  });
+}
+
+// What the ledger already knows about this account: a finished reward, or a
+// payment id that exists but whose transaction Pi has not confirmed completed.
+function ledgerState(uid) {
+  let completed = null;
+  let pending = null;
+  for (const entry of ledger.values()) {
+    if (entry.uid !== uid) continue;
+    if (entry.status === 'completed') completed = entry;
+    else if (entry.status === 'created' || entry.status === 'submitted' || entry.status === 'unconfirmed') pending = entry;
+  }
+  return { completed: completed, pending: pending };
+}
+
+async function sendReward(apiKey, walletSeed, uid, username) {
+  const pi = new PiNetwork(apiKey, walletSeed);
+  let paymentId = '';
+  let txid = '';
+  let step = 'create';
+  try {
+    // Paid to the uid the token belongs to. Pi resolves the recipient wallet
+    // itself and returns it as to_address on the payment; the app never sends
+    // or stores a wallet address of its own.
+    paymentId = await pi.createPayment({
+      amount: AMOUNT,
+      memo: MEMO,
+      metadata: { kind: 'lesson_reward', app: 'vexa', network: 'testnet' },
+      uid: uid
+    });
+    recordPayment(uid, paymentId, 'created');
+
+    step = 'submit';
+    txid = await pi.submitPayment(paymentId);
+    recordPayment(uid, paymentId, 'submitted', txid);
+
+    step = 'complete';
+
+    // pi-backend's completePayment swallows API errors, so confirm the payment
+    // is actually completed instead of trusting the call.
+    let completed = null;
+    try { completed = await pi.completePayment(paymentId, txid); } catch (e) {}
+    if (!completed) {
+      try {
+        const after = await pi.getPayment(paymentId);
+        completed = after && after.status === 'completed' ? after : null;
+      } catch (e) {}
+    }
+    if (!completed) {
+      return {
+        status: 502,
+        body: {
+          error: 'complete_failed',
+          paymentId: paymentId,
+          txid: txid,
+          message: 'The transaction was submitted but Pi did not confirm the payment as completed.'
+        }
+      };
+    }
+
+    recordPayment(uid, paymentId, 'completed', txid);
+    paid.add(uid);
+    return {
+      status: 200,
+      body: {
+        paid: true,
+        amount: AMOUNT,
+        memo: MEMO,
+        network: 'testnet',
+        uid: uid,
+        username: username,
+        paymentId: paymentId,
+        txid: txid,
+        // Pi's own record of who received it, for the receipt
+        to_address: (completed && completed.to_address) || '',
+        status: (completed && completed.status) || 'completed'
+      }
+    };
+  } catch (err) {
+    const raw = String((err && (err.message || err)) || 'unknown');
+    // Name the step and repeat Pi's own answer, so a failure says which call
+    // was rejected and why instead of just "401". No key or seed goes in here.
+    const piResponse = err && err.response;
+    const piStatus = piResponse && piResponse.status;
+    let piMessage = '';
+    if (piResponse && piResponse.data) {
+      const data = piResponse.data;
+      piMessage = String(typeof data === 'string' ? data : JSON.stringify(data)).slice(0, 300);
+    }
+    // A payment that was created keeps its id in the ledger, even when a later
+    // step failed: the transaction may already be on the chain, so the safe
+    // answer to a retry is the stored id, not a second payment.
+    recordPayment(uid, paymentId, paymentId ? 'unconfirmed' : 'failed', txid);
+    // A bad seed fails at construction; that is a configuration problem, not a
+    // payment problem, and it must not look like the user did something wrong.
+    const config = /seed|checksum|Keypair|private/i.test(raw);
+    return {
+      status: config ? 503 : 502,
+      body: {
+        error: config ? 'wallet_config_error' : 'a2u_failed',
+        step: step,
+        pi_status: piStatus || undefined,
+        pi_message: piMessage || undefined,
+        paymentId: paymentId || undefined,
+        txid: txid || undefined,
+        message: raw.slice(0, 300)
+      }
+    };
+  }
+}
+
 export default async function handler(req, res) {
   if (req.method === 'GET') {
     // Readiness probe: whether the reward can actually pay, from which wallet,
@@ -162,12 +299,15 @@ export default async function handler(req, res) {
   }
 
   // Never pay on the word of the client: ask Pi who this token belongs to.
+  // The access token is the only user information the client sends.
   const who = await verifyToken(apiKey, token);
   if (!who.ok) {
     return res.status(401).json({ error: 'pi_rejected', status: who.status, message: who.message });
   }
   const uid = who.uid;
 
+  // An older build of the app also sent a uid. The token decides who is paid;
+  // a uid that disagrees with it is refused, never trusted.
   if (body.uid && String(body.uid) !== uid) {
     return res.status(403).json({ error: 'uid_mismatch', message: 'The token does not belong to that uid.' });
   }
@@ -180,92 +320,28 @@ export default async function handler(req, res) {
       message: 'The app wallet seed is missing or does not derive a wallet, so the app cannot pay.'
     });
   }
-  const walletSeed = wallet.seed;
 
-  if (paid.has(uid)) {
+  const state = ledgerState(uid);
+  if (paid.has(uid) || state.completed) {
     return res.status(409).json({
       error: 'already_paid',
       message: 'This Pi account already received its test reward on this deployment.'
     });
   }
-  if (inFlight.has(uid)) {
+  if (inFlight.has(uid) || state.pending) {
     return res.status(409).json({
       error: 'in_progress',
+      paymentId: (state.pending && state.pending.paymentId) || undefined,
       message: 'A reward for this Pi account is already being sent.'
     });
   }
 
   inFlight.add(uid);
-  let paymentId = '';
-  let txid = '';
-  let step = 'create';
   try {
-    const pi = new PiNetwork(apiKey, walletSeed);
-    paymentId = await pi.createPayment({
-      amount: AMOUNT,
-      memo: MEMO,
-      metadata: { kind: 'lesson_reward', app: 'vexa', network: 'testnet' },
-      uid: uid
+    const out = await serialised(function () {
+      return sendReward(apiKey, wallet.seed, uid, who.username);
     });
-
-    step = 'submit';
-    txid = await pi.submitPayment(paymentId);
-    step = 'complete';
-
-    // pi-backend's completePayment swallows API errors, so confirm the payment
-    // is actually completed instead of trusting the call.
-    let completed = null;
-    try { completed = await pi.completePayment(paymentId, txid); } catch (e) {}
-    if (!completed) {
-      try {
-        const after = await pi.getPayment(paymentId);
-        completed = after && after.status === 'completed' ? after : null;
-      } catch (e) {}
-    }
-    if (!completed) {
-      return res.status(502).json({
-        error: 'complete_failed',
-        paymentId: paymentId,
-        txid: txid,
-        message: 'The transaction was submitted but Pi did not confirm the payment as completed.'
-      });
-    }
-
-    paid.add(uid);
-    return res.status(200).json({
-      paid: true,
-      amount: AMOUNT,
-      memo: MEMO,
-      network: 'testnet',
-      uid: uid,
-      username: who.username,
-      paymentId: paymentId,
-      txid: txid,
-      status: (completed && completed.status) || 'completed'
-    });
-  } catch (err) {
-    const raw = String((err && (err.message || err)) || 'unknown');
-    // Name the step and repeat Pi's own answer, so a failure says which call
-    // was rejected and why instead of just "401". No key or seed goes in here.
-    const piResponse = err && err.response;
-    const piStatus = piResponse && piResponse.status;
-    let piMessage = '';
-    if (piResponse && piResponse.data) {
-      const data = piResponse.data;
-      piMessage = String(typeof data === 'string' ? data : JSON.stringify(data)).slice(0, 300);
-    }
-    // A bad seed fails at construction; that is a configuration problem, not a
-    // payment problem, and it must not look like the user did something wrong.
-    const config = /seed|checksum|Keypair|private/i.test(raw);
-    return res.status(config ? 503 : 502).json({
-      error: config ? 'wallet_config_error' : 'a2u_failed',
-      step: step,
-      pi_status: piStatus || undefined,
-      pi_message: piMessage || undefined,
-      paymentId: paymentId || undefined,
-      txid: txid || undefined,
-      message: raw.slice(0, 300)
-    });
+    return res.status(out.status).json(out.body);
   } finally {
     inFlight.delete(uid);
   }

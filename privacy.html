@@ -51,7 +51,8 @@
     <li>That function asks Pi to confirm the token, and receives your Pi user ID (an ID that identifies you to this app only) and your username.</li>
     <li>The app keeps those two values in this browser. The server keeps no copy of the token, the user ID or the username.</li>
   </ul>
-  <p>On the Pi Testnet, Vexa also asks Pi to share your wallet address, so it can send you a small test reward. It never asks for your balance or your wallet passphrase, it never asks for permission to take Pi from you, and it cannot move Pi out of your wallet.</p>
+  <p>On the Pi Testnet, Vexa also asks Pi for permission to send you Test-Pi (test-π). Pi only allows an app to send Test-Pi to someone who has agreed to share their wallet address with it, so that permission is part of the same request. Vexa does not save your wallet address and does not send it to its server: the reward is addressed to your Pi account and Pi works out which wallet that is. The app never asks for your balance or your wallet passphrase, never asks for permission to take Pi from you, and cannot move Pi out of your wallet.</p>
+  <p>About the test reward: it is paid once per verified Pi account. Test-Pi (test-π) is not real Pi. It has no monetary value, it cannot be transferred to Pi Mainnet, and Pi resets the Testnet periodically, so Testnet balances can disappear.</p>
 
   <h2>What is stored on your device</h2>
   <p>All of the following is kept in local storage in this browser and is not uploaded anywhere:</p>
@@ -69,7 +70,7 @@
 
   <h2>What Vexa does not do</h2>
   <ul>
-    <li>Nothing to buy and no purchases. On the Pi Testnet the app can send you a small Test-Pi reward, which has no value.</li>
+    <li>Nothing to buy and no purchases. On the Pi Testnet the app can send you one Test-Pi (test-π) reward. It is not real Pi, it has no monetary value, it cannot be transferred to Pi Mainnet, and Pi's periodic Testnet resets can wipe Testnet balances.</li>
     <li>No advertising.</li>
     <li>No analytics and no tracking pixels.</li>
     <li>No cookies.</li>
@@ -78,7 +79,7 @@
   <p>The only outside code the app loads is Pi's sign-in script from <code>sdk.minepi.com</code>, which is required for signing in with Pi.</p>
 
   <h2>Server and logs</h2>
-  <p>The app has two small server functions: one verifies a Pi sign-in, the other sends a test reward to a signed-in account. Neither stores the access token or your profile. The reward function keeps a short-lived list in memory of the accounts it has already paid, which resets when the server restarts. Like any website, the hosting provider keeps standard technical logs, such as the time of a request, the address requested and the IP address, for security and reliability.</p>
+  <p>The app has two small server functions: one verifies a Pi sign-in, the other sends a test reward to a signed-in account. Neither stores the access token or your profile. The reward function keeps a short-lived record in memory of the payments it has created and the accounts it has paid, which resets when the server restarts. Like any website, the hosting provider keeps standard technical logs, such as the time of a request, the address requested and the IP address, for security and reliability.</p>
 
   <h2>Removing your data</h2>
   <p>Clearing the site data for this app in your browser settings deletes everything Vexa has stored on that device. While you are signed out, "Reset all progress" on the Progress screen clears the lesson records for that profile. Your Pi account is separate: Vexa does not control it, and neither action changes it.</p>

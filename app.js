@@ -100,6 +100,17 @@
     restoreProgress(store.byUser[key] || null);
     store.activeKey = key;
   }
+  function signOut() {
+    if (!store.piUser) return;
+    store.byUser = store.byUser || {};
+    store.byUser[store.activeKey] = snapshotProgress();
+    store.piUser = null;
+    store.activeKey = 'local:' + (store.name || '');
+    restoreProgress(store.byUser[store.activeKey] || null);
+    save();
+    setNotice('');
+    route();
+  }
   function signedInName() {
     return (store.piUser && (store.piUser.username || store.piUser.uid)) || store.name || '';
   }
@@ -867,9 +878,9 @@
     }).join('');
 
     return '<h1>Progress</h1>' +
-      (signedInName()
-        ? '<p class="lead">Signed in on this device as <b>' + esc(signedInName()) + '</b>.</p>'
-        : '<p class="lead">Using Vexa as a guest. Progress is saved in this browser on this device.</p>') +
+      '<p class="lead">' + (store.piUser
+        ? 'Signed in with Pi as <b>@' + esc(store.piUser.username || 'pi') + '</b>. This account keeps its progress in this browser on this device.'
+        : 'Using Vexa as a guest. Progress is saved in this browser on this device.') + '</p>' +
       nextCard +
       payCard +
       '<h2>Achievements</h2><div class="badges">' + badgeRow + '</div>' +
@@ -885,7 +896,11 @@
       '<h2>Recent activity</h2>' +
       (recent ? '<ul class="list">' + recent + '</ul>' : '<p class="muted">No lessons finished yet.</p>') +
       signInCard() +
-      '<div class="btn-row"><button class="btn" id="reset">Reset all progress</button></div>';
+      '<div class="btn-row">' +
+        (store.piUser
+          ? '<button class="btn" id="signout">Sign out</button>'
+          : '<button class="btn" id="reset">Reset all progress</button>') +
+      '</div>';
   }
 
   /* ---------- quiz ---------- */
@@ -1071,6 +1086,8 @@
     var payBtn = document.getElementById('pay-test');
     if (payBtn) payBtn.onclick = function () { startTestPayment(payBtn); };
     bindRewardButton();
+    var signout = document.getElementById('signout');
+    if (signout) signout.addEventListener('click', signOut);
     var reset = document.getElementById('reset');
     if (reset) reset.addEventListener('click', function () {
       if (!confirm('Reset all progress?')) return;

@@ -69,13 +69,13 @@
           s.p = s.p || {}; s.recent = s.recent || []; s.days = s.days || []; s.mistakes = s.mistakes || [];
           s.xp = s.xp || 0; s.badges = s.badges || {};
           s.myLang = s.myLang || 'en';
-          s.byUser = s.byUser || {}; s.piUser = s.piUser || null;
+          s.byUser = s.byUser || {}; s.piUser = s.piUser || null; s.lastPay = s.lastPay || null;
           if (!s.activeKey) s.activeKey = s.piUser ? 'pi:' + s.piUser.uid : 'local:' + (s.name || '');
           return s;
         }
       }
     } catch (e) {}
-    return { name: '', p: {}, recent: [], days: [], mistakes: [], xp: 0, badges: {}, myLang: 'en', byUser: {}, piUser: null, activeKey: 'local:' };
+    return { name: '', p: {}, recent: [], days: [], mistakes: [], xp: 0, badges: {}, myLang: 'en', byUser: {}, piUser: null, lastPay: null, activeKey: 'local:' };
   }
   function save() { try { localStorage.setItem(KEY, JSON.stringify(store)); } catch (e) {} }
 
@@ -121,98 +121,243 @@
       body: JSON.stringify({ accessToken: accessToken })
     }).then(function (r) { return r.json().catch(function () { return {}; }); });
   }
-  /* ---------- test payment (Testnet only) ---------- */
-  var TEST_AMOUNT = 0.01;
-  function payStatus(msg, ok) {
+  /* ---------- Pi payment: 1 Test-Pi on Pi Testnet ----------
+     Docs: pi-apps.github.io/pi-sdk-docs (platform/Payments, pi-sdk/Core, Launch).
+     Ported from the mainnet app so both apps behave the same: a User-to-App
+     payment is created in Pi Browser, approved by this app's server, signed by
+     the Pioneer's wallet, then completed by the server. On Testnet the amount is
+     Test-Pi (test-\u03c0): not real Pi, no monetary value, cannot be moved to
+     Mainnet. Whatever Pi answers is shown here word for word. */
+  var PAY_AMOUNT = 1;
+  var PAY_MEMO = 'Vexa \u2014 1 Test-Pi payment (testnet)';
+  var payMsg = { text: '', kind: '' };
+  var piReady = null;
+
+  function payStatus(msg, kind) {
+    payMsg = { text: msg || '', kind: kind || '' };
     var el = document.getElementById('pay-status');
     if (!el) return;
-    el.textContent = msg;
-    el.className = 'pay-status' + (ok ? ' ok' : '');
+    el.textContent = payMsg.text;
+    el.className = 'pay-status' + (payMsg.kind ? ' ' + payMsg.kind : '');
+    el.hidden = !payMsg.text;
   }
-  var settled = {};   /* paymentId -> done|failed, so repeats never double-approve or double-unlock */
   function postJson(url, body) {
     return fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     }).then(function (r) {
-      return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, status: r.status, body: j }; });
+      return r.json().catch(function () { return {}; }).then(function (j) { return { ok: r.ok, status: r.status, body: j || {} }; });
     });
   }
-  function completeOnServer(paymentId, txid) {
-    return postJson('/api/pi/complete', {
-      paymentId: paymentId, txid: txid, amount: TEST_AMOUNT, plan: 'test_unlock',
-      username: (store.piUser && store.piUser.username) || store.name || null
+  function piError(res) {
+    var b = (res && res.body) || {};
+    var e = b.error || b;
+    if (e && e.error_message) return e.error_message + (e.error ? ' (' + e.error + ')' : '');
+    return (e && (e.message || e.error)) || ('HTTP ' + ((res && res.status) || '?'));
+  }
+  function piInit() {
+    if (!piReady) {
+      piReady = Promise.resolve();
+      try {
+        if (typeof window.Pi.init === 'function') {
+          piReady = Promise.resolve(window.Pi.init({ version: '2.0', sandbox: false }));
+        }
+      } catch (e) { piReady = Promise.resolve(); }
+    }
+    return piReady;
+  }
+  function ensurePiPayments() {
+    if (!window.Pi || typeof window.Pi.createPayment !== 'function') {
+      return Promise.reject(new Error('Payments only work inside the Pi Browser app. Open Vexa in Pi Browser, then tap Pay 1 Pi.'));
+    }
+    return piInit().then(function () {
+      return window.Pi.authenticate(['username', 'payments'], onIncomplete);
+    }).then(function (auth) {
+      if (!auth || !auth.accessToken) throw new Error('Pi sign-in did not return an access token.');
+      if (auth.user && auth.user.uid && !store.piUser) {
+        store.piUser = { uid: String(auth.user.uid), username: auth.user.username || '' };
+        save();
+      }
+      return auth;
     });
   }
   function approveOnServer(paymentId) {
     return postJson('/api/pi/approve', { paymentId: paymentId });
   }
-  function piError(res) {
-    var b = (res && res.body) || {};
-    var e = b.error || b;
-    return (e && (e.error_message || e.message || e.error)) || ('HTTP ' + ((res && res.status) || '?'));
-  }
-  function settle(paymentId, txid) {
-    if (settled[paymentId]) return Promise.resolve(settled[paymentId] === 'done' ? { ok: true } : { ok: false, why: 'already failed' });
-    return approveOnServer(paymentId).then(function (a) {
-      if (!a.ok) { settled[paymentId] = 'failed'; return { ok: false, why: piError(a) }; }
-      return completeOnServer(paymentId, txid).then(function (c) {
-        if (!c.ok) { settled[paymentId] = 'failed'; return { ok: false, why: piError(c) }; }
-        settled[paymentId] = 'done';
-        return { ok: true };
-      });
+  function completeOnServer(paymentId, txid) {
+    return postJson('/api/pi/complete', {
+      paymentId: paymentId,
+      txid: txid,
+      amount: PAY_AMOUNT,
+      plan: 'test_unlock',
+      username: (store.piUser && store.piUser.username) || store.name || null
     });
   }
+  var settled = {};   /* paymentId -> done|failed, so repeats never double-approve or double-unlock */
+  /* One payment at a time: the promise settles once, so a repeated callback can
+     never approve or complete the same payment twice. */
+  function runPayment() {
+    return new Promise(function (resolve, reject) {
+      var done = false;
+      var fail = function (msg) { if (!done) { done = true; reject(new Error(msg)); } };
+      var win = function (v) { if (!done) { done = true; resolve(v); } };
+      try {
+        window.Pi.createPayment({
+          amount: PAY_AMOUNT,
+          memo: PAY_MEMO,
+          metadata: { kind: 'vexa_1pi_testnet', app: 'vexa-testnet' }
+        }, {
+          onReadyForServerApproval: function (paymentId) {
+            payStatus('Asking the Vexa server to approve the payment\u2026', 'pending');
+            approveOnServer(paymentId).then(function (r) {
+              if (!r.ok) { fail('The Vexa server could not approve the payment: ' + piError(r)); return; }
+              payStatus('Server approved it. Confirm the 1 Test-Pi in the Pi payment sheet.', 'pending');
+            }, function (e) { fail('The Vexa server could not be reached: ' + ((e && e.message) || e)); });
+          },
+          onReadyForServerCompletion: function (paymentId, txid) {
+            payStatus('Transaction submitted. Asking the Vexa server to complete it\u2026', 'pending');
+            completeOnServer(paymentId, txid).then(function (r) {
+              if (!r.ok) { fail('The Vexa server could not complete the payment: ' + piError(r)); return; }
+              settled[paymentId] = 'done';
+              win({ paymentId: paymentId, txid: txid, dto: (r.body && r.body.data) || null });
+            }, function (e) { fail('The Vexa server could not be reached: ' + ((e && e.message) || e)); });
+          },
+          onCancel: function () { fail('Payment cancelled in Pi. Nothing was charged.'); },
+          onError: function (err) {
+            var m = (err && (err.message || err.error || err.error_message)) || 'unknown error';
+            fail('Pi reported an error: ' + m);
+          }
+        });
+      } catch (e) {
+        fail('Could not start the payment: ' + ((e && e.message) || e));
+      }
+    });
+  }
+  /* Pi hands back an unfinished payment after authenticate: settle it so the
+     Pioneer is never left with a payment stuck half-done. */
   function onIncomplete(payment) {
     if (!payment || !payment.identifier) return;
     var txid = (payment.transaction && payment.transaction.txid) || '';
     if (!txid) return;
-    settle(payment.identifier, txid).then(function (r) {
-      if (r.ok && !store.unlocked) { store.unlocked = true; save(); }
+    if (settled[payment.identifier]) return;
+    approveOnServer(payment.identifier).then(function (a) {
+      if (!a.ok) { settled[payment.identifier] = 'failed'; return null; }
+      return completeOnServer(payment.identifier, txid).then(function (c) {
+        settled[payment.identifier] = c.ok ? 'done' : 'failed';
+        if (c.ok && !store.unlocked) { store.unlocked = true; save(); }
+      });
     }).catch(function () {});
   }
-  function startTestPayment(btn) {
-    if (!window.Pi || typeof window.Pi.createPayment !== 'function') {
-      payStatus('Pi payments only work inside Pi Browser.', false);
-      return;
+  function payReceipt() {
+    var p = store.lastPay;
+    if (!p) return '';
+    var rows = [
+      ['Amount', (p.amount != null ? p.amount + ' Test-Pi (test-\u03c0)' : PAY_AMOUNT + ' Test-Pi (test-\u03c0)')],
+      ['Payment id', p.id],
+      ['TxID', p.txid || 'not returned'],
+      ['From wallet', p.from || 'not returned'],
+      ['To wallet', p.to || 'not returned'],
+      ['Network', p.network || 'TESTNET'],
+      ['When', p.at || '']
+    ];
+    var html = rows.map(function (r) {
+      return '<div class="pay-row"><span class="k">' + esc(r[0]) + '</span><span class="v">' + esc(String(r[1] || '')) + '</span></div>';
+    }).join('');
+    if (p.verified) html += '<div class="pay-ok">Pi verified this transaction on the Testnet blockchain.</div>';
+    if (p.explorer) {
+      html += '<div class="pay-row"><span class="k">Explorer</span><span class="v"><a href="' + esc(p.explorer) + '" target="_blank" rel="noopener">open the transaction</a></span></div>';
     }
-    btn.disabled = true;
-    payStatus('Opening the Pi payment sheet...', true);
-    try {
-      window.Pi.createPayment({
-        amount: TEST_AMOUNT,
-        memo: 'Vexa test unlock (Test-Pi, not a real price)',
-        metadata: { kind: 'test_unlock', app: 'vexa' }
-      }, {
-        onReady: function () { payStatus('Waiting for you to confirm in Pi...', true); },
-        onCancel: function () { btn.disabled = false; payStatus('Payment cancelled. Nothing was charged.', false); },
-        onError: function (err) {
-          btn.disabled = false;
-          payStatus('Payment error: ' + ((err && (err.message || err.error)) || 'unknown'), false);
-        }
-      }).then(function (payment) {
-        var id = payment && (payment.identifier || payment.paymentId);
-        if (!id) throw new Error('no payment identifier returned');
-        payStatus('Approving and completing on the server...', true);
-        return settle(id, payment.transaction && payment.transaction.txid);
-      }).then(function (r) {
-        btn.disabled = false;
-        if (r && r.ok) {
-          if (!store.unlocked) { store.unlocked = true; save(); }
-          payStatus('Test payment recorded. Thanks.', true);
-          route();
-        } else {
-          payStatus('Pi did not complete the payment: ' + ((r && r.why) || 'unknown') + '. Nothing was unlocked.', false);
-        }
-      }).catch(function (e) {
-        btn.disabled = false;
-        payStatus('Payment did not complete: ' + ((e && (e.message || e.error)) || 'unknown'), false);
+    return '<div class="pay-receipt">' + html + '</div>';
+  }
+  function payCardHtml() {
+    var last = store.lastPay;
+    return '<div class="card signin pay">' +
+      '<div class="eyebrow" style="margin:0 0 6px">Testnet \u00b7 Test-Pi</div>' +
+      '<div class="name">Pay 1 Pi</div>' +
+      '<div class="sub">One test payment of 1 Test-Pi (test-\u03c0) on Pi Testnet, from your own Pi wallet to the Vexa app wallet. It runs inside the Pi Browser app, you confirm it in the Pi payment sheet, and nothing repeats on its own. Test-Pi is not real Pi, it has no monetary value and it cannot be transferred to Pi Mainnet.</div>' +
+      '<div id="pay-status" class="pay-status' + (payMsg.kind ? ' ' + payMsg.kind : '') + '"' + (payMsg.text ? '' : ' hidden') + '>' + esc(payMsg.text) + '</div>' +
+      (store.unlocked ? '<div class="sub tiny" id="pay-unlock" style="margin-top:10px">Unlocked on this device.</div>' : '') +
+      '<button class="btn primary" id="pay" type="button" style="margin-top:12px">Pay 1 Pi</button>' +
+      (last ? '<div class="sub tiny" style="margin-top:14px">Last payment on this device</div>' + payReceipt() +
+        '<button class="btn" id="pay-check" type="button" style="margin-top:10px">Check this payment with Pi</button>' : '') +
+      '</div>';
+  }
+  function startPay(btn) {
+    if (btn) btn.disabled = true;
+    payStatus('Opening the Pi payment sheet\u2026', 'pending');
+    var done = false;
+    /* Display only: outside the Pi Browser app the SDK can wait forever, so the
+       button frees itself and says where the payment really runs. The Pi call
+       itself is never cancelled, so it still completes if it answers late. */
+    var guard = setTimeout(function () {
+      if (done) return;
+      payStatus('Pi has not answered. If no payment sheet opened, open Vexa inside the Pi Browser app and tap Pay 1 Pi there.', 'err');
+      if (btn) btn.disabled = false;
+    }, 15000);
+    ensurePiPayments().then(runPayment).then(function (res) {
+      done = true;
+      clearTimeout(guard);
+      var dto = res.dto || {};
+      var tx = dto.transaction || {};
+      store.lastPay = {
+        id: res.paymentId || dto.identifier || '',
+        txid: tx.txid || res.txid || '',
+        amount: dto.amount != null ? dto.amount : PAY_AMOUNT,
+        from: dto.from_address || '',
+        to: dto.to_address || '',
+        network: dto.network || 'TESTNET',
+        verified: !!tx.verified,
+        explorer: tx._link || '',
+        at: new Date().toISOString()
+      };
+      store.unlocked = true;
+      save();
+      payStatus('Paid ' + store.lastPay.amount + ' Test-Pi. Payment id ' + store.lastPay.id + ' \u00b7 TxID ' + (store.lastPay.txid || 'not returned') + '.', 'ok');
+      route();
+    }).catch(function (e) {
+      done = true;
+      clearTimeout(guard);
+      payStatus((e && e.message) || String(e), 'err');
+      if (btn) btn.disabled = false;
+    });
+  }
+  function checkPay(btn) {
+    var p = store.lastPay;
+    if (!p || !p.id) return;
+    if (btn) btn.disabled = true;
+    payStatus('Asking Pi about payment ' + p.id + '\u2026', 'pending');
+    fetch('/api/pi/payment?id=' + encodeURIComponent(p.id)).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        return { ok: r.ok, status: r.status, body: j || {} };
       });
-    } catch (e) {
-      btn.disabled = false;
-      payStatus('Could not start the payment: ' + ((e && e.message) || 'unknown'), false);
-    }
+    }).then(function (res) {
+      if (!res.ok || !res.body.payment) {
+        payStatus('Pi did not return this payment: ' + piError(res), 'err');
+        if (btn) btn.disabled = false;
+        return;
+      }
+      var d = res.body.payment;
+      var st = d.status || {};
+      var tx = d.transaction || {};
+      p.amount = d.amount != null ? d.amount : p.amount;
+      p.from = d.from_address || p.from;
+      p.to = d.to_address || p.to;
+      p.network = d.network || p.network;
+      p.txid = tx.txid || p.txid;
+      p.verified = !!tx.verified;
+      p.explorer = tx._link || p.explorer;
+      save();
+      payStatus('Pi says: approved ' + (st.developer_approved ? 'yes' : 'no') +
+        ' \u00b7 transaction verified ' + (p.verified ? 'yes' : 'no') +
+        ' \u00b7 completed ' + (st.developer_completed ? 'yes' : 'no') +
+        ' \u00b7 cancelled ' + ((st.cancelled || st.user_cancelled) ? 'yes' : 'no') + '.',
+        p.verified ? 'ok' : 'pending');
+      route();
+    }).catch(function (e) {
+      payStatus('Could not reach the Vexa server: ' + ((e && e.message) || e), 'err');
+      if (btn) btn.disabled = false;
+    });
   }
   /* ---------- App-to-User test reward (Testnet only) ---------- */
   var REWARD_AMOUNT = 0.01;
@@ -735,6 +880,7 @@
       '<h1>Hi ' + esc(signedInName() || 'there') + '</h1>' +
       '<p class="lead">Pick a language. Every lesson ends with a short quiz; 60% or more marks it complete.</p>' +
       signInCard() +
+      payCardHtml() +
       '<div class="grid two">' + cards + '</div>' +
       (s > 1 ? '<p class="lead" style="margin-top:20px">' + s + ' days in a row. Keep it going.</p>' : '');
   }
@@ -855,14 +1001,6 @@
     var avgAll = done ? Math.round(sum / done) : 0;
     var s = streak();
 
-    var payCard = '<div class="card" style="margin-bottom:12px">' +
-      '<div class="eyebrow" style="margin:0 0 6px">Test payment (Testnet)</div>' +
-      '<div class="name">Test unlock</div>' +
-      '<div class="sub" style="margin-top:4px">A test charge of ' + TEST_AMOUNT + ' Test-Pi (test-\u03c0) to check the payment flow. It is not real Pi, has no monetary value and nothing is really charged.</div>' +
-      (store.unlocked ? '<div class="pay-status ok" id="pay-status">Unlocked on this device.</div>'
-                      : '<div class="pay-status" id="pay-status">Not unlocked yet.</div>') +
-      '<button class="btn primary" id="pay-test" style="margin-top:10px">Pay ' + TEST_AMOUNT + ' Test-Pi (test-\u03c0)</button>' +
-      '</div>';
     var nx = nextStep();
     var nextCard = nx
       ? '<a class="card next" href="#/l/' + nx.lang.id + '/' + nx.level + '/' + nx.section.id + '/' + nx.idx + '">' +
@@ -882,7 +1020,7 @@
         ? 'Signed in with Pi as <b>@' + esc(store.piUser.username || 'pi') + '</b>. This account keeps its progress in this browser on this device.'
         : 'Using Vexa as a guest. Progress is saved in this browser on this device.') + '</p>' +
       nextCard +
-      payCard +
+      payCardHtml() +
       '<h2>Achievements</h2><div class="badges">' + badgeRow + '</div>' +
       '<div class="grid two" style="margin-bottom:8px">' +
         '<div class="stat"><div class="n">' + done + '</div><div class="l">lessons complete</div></div>' +
@@ -1083,8 +1221,10 @@
     }
     var signinBtn = document.getElementById('signin');
     if (signinBtn) signinBtn.addEventListener('click', signIn);
-    var payBtn = document.getElementById('pay-test');
-    if (payBtn) payBtn.onclick = function () { startTestPayment(payBtn); };
+    var payBtn = document.getElementById('pay');
+    if (payBtn) payBtn.onclick = function () { startPay(payBtn); };
+    var payCheckBtn = document.getElementById('pay-check');
+    if (payCheckBtn) payCheckBtn.onclick = function () { checkPay(payCheckBtn); };
     bindRewardButton();
     var signout = document.getElementById('signout');
     if (signout) signout.addEventListener('click', signOut);

@@ -174,8 +174,21 @@ function ledgerMode() {
   return ledgerToken() ? 'blob' : 'memory';
 }
 
+/* One reward per account is the rule. On testnet the owner needs to run the
+   loop again and again while testing, so PI_REWARD_REPEAT_MINUTES opens a
+   window: the ledger key gains the current window number, and the same account
+   can claim once per window instead of once ever. Unset, the key has no window
+   and the rule is one reward per account for good. Testnet only: the mainnet
+   app has no reward endpoint at all. */
+function repeatMinutes() {
+  const raw = Number.parseInt(clean(process.env.PI_REWARD_REPEAT_MINUTES) || '', 10);
+  return Number.isFinite(raw) && raw > 0 && raw <= 1440 ? raw : 0;
+}
+
 function accountKey(uid) {
-  return createHash('sha256').update('uid:' + String(uid)).digest('hex').slice(0, 40);
+  const window = repeatMinutes();
+  const stamp = window ? ':' + Math.floor(Date.now() / (window * 60000)) : '';
+  return createHash('sha256').update('uid:' + String(uid) + stamp).digest('hex').slice(0, 40);
 }
 
 function isBlobNotFound(err) {
@@ -225,8 +238,7 @@ async function blobRemove(pathname) {
 
 /* One claim per account, decided by the store rather than by this instance.
    Returns paid / pending / claimed (this request owns the slot). */
-async function claimInBlob(uid) {
-  const key = accountKey(uid);
+async function claimInBlob(key) {
   const paidPath = BLOB_PAID_PREFIX + key + '.json';
   const pendingPath = BLOB_PENDING_PREFIX + key + '.json';
 
@@ -279,7 +291,7 @@ function logClaim(fields) {
   }
 }
 
-async function sendReward(apiKey, walletSeed, uid, username) {
+async function sendReward(apiKey, walletSeed, uid, username, claimId) {
   const pi = new PiNetwork(apiKey, walletSeed);
   let paymentId = '';
   let txid = '';
@@ -294,11 +306,11 @@ async function sendReward(apiKey, walletSeed, uid, username) {
       metadata: { kind: 'lesson_reward', app: 'vexa', network: 'testnet' },
       uid: uid
     });
-    recordPayment(uid, paymentId, 'created');
+    recordPayment(claimId, paymentId, 'created');
 
     step = 'submit';
     txid = await pi.submitPayment(paymentId);
-    recordPayment(uid, paymentId, 'submitted', txid);
+    recordPayment(claimId, paymentId, 'submitted', txid);
 
     step = 'complete';
 
@@ -324,8 +336,8 @@ async function sendReward(apiKey, walletSeed, uid, username) {
       };
     }
 
-    recordPayment(uid, paymentId, 'completed', txid);
-    paid.add(uid);
+    recordPayment(claimId, paymentId, 'completed', txid);
+    paid.add(claimId);
     return {
       status: 200,
       body: {
@@ -356,7 +368,7 @@ async function sendReward(apiKey, walletSeed, uid, username) {
     // A payment that was created keeps its id in the ledger, even when a later
     // step failed: the transaction may already be on the chain, so the safe
     // answer to a retry is the stored id, not a second payment.
-    recordPayment(uid, paymentId, paymentId ? 'unconfirmed' : 'failed', txid);
+    recordPayment(claimId, paymentId, paymentId ? 'unconfirmed' : 'failed', txid);
     // A bad seed fails at construction; that is a configuration problem, not a
     // payment problem, and it must not look like the user did something wrong.
     const config = /seed|checksum|Keypair|private/i.test(raw);
@@ -406,6 +418,7 @@ export default async function handler(req, res) {
     }
     info.ledger = ledgerMode();
     info.durable = info.ledger === 'blob';
+    info.repeat_window_minutes = repeatMinutes();
     info.ready = !!(probeKey && info.wallet);
     return res.status(200).json(info);
   }
@@ -452,12 +465,13 @@ export default async function handler(req, res) {
   }
 
   const mode = ledgerMode();
-  const user = accountKey(uid).slice(0, 12);
+  const claimId = accountKey(uid);
+  const user = claimId.slice(0, 12);
   let claim = null;
 
   if (mode === 'blob') {
     try {
-      claim = await claimInBlob(uid);
+      claim = await claimInBlob(claimId);
     } catch (err) {
       logClaim({ user: user, outcome: 'ledger_error', detail: String((err && err.message) || err).slice(0, 160) });
       return res.status(503).json({
@@ -480,15 +494,15 @@ export default async function handler(req, res) {
       });
     }
   } else {
-    const state = ledgerState(uid);
-    if (paid.has(uid) || state.completed) {
+    const state = ledgerState(claimId);
+    if (paid.has(claimId) || state.completed) {
       logClaim({ user: user, outcome: 'already_paid', memory_only: true });
       return res.status(409).json({
         error: 'already_paid',
         message: 'This Pi account already received its test reward on this deployment.'
       });
     }
-    if (inFlight.has(uid) || state.pending) {
+    if (inFlight.has(claimId) || state.pending) {
       logClaim({ user: user, outcome: 'in_progress', memory_only: true });
       return res.status(409).json({
         error: 'in_progress',
@@ -498,10 +512,10 @@ export default async function handler(req, res) {
     }
   }
 
-  inFlight.add(uid);
+  inFlight.add(claimId);
   try {
     const out = await serialised(function () {
-      return sendReward(apiKey, wallet.seed, uid, who.username);
+      return sendReward(apiKey, wallet.seed, uid, who.username, claimId);
     });
     const body = out.body || {};
     if (claim) {
@@ -525,6 +539,6 @@ export default async function handler(req, res) {
     });
     return res.status(out.status).json(body);
   } finally {
-    inFlight.delete(uid);
+    inFlight.delete(claimId);
   }
 }

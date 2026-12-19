@@ -366,6 +366,7 @@
         store.piUser = { uid: String(res.uid), username: res.username || '' };
         switchIdentity();
         save();
+        setNotice('');
         route();
         /* The gift goes out with the sign-in itself. Nothing to tap. */
         sendReward(auth.accessToken);

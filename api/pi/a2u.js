@@ -24,7 +24,7 @@ import { head as blobHeadRaw, put as blobPutRaw, del as blobDelRaw } from '@verc
 const PiNetwork = (piBackend.default && piBackend.default.default) || piBackend.default || piBackend;
 
 const AMOUNT = 0.01;
-const MEMO = 'Vexa lesson reward';
+const MEMO = 'Vexa sign-in reward';
 
 // One reward per Pi account, per running instance of this function. This is a
 // small in-memory guard, not a database: it stops a double tap and a quick
@@ -303,7 +303,7 @@ async function sendReward(apiKey, walletSeed, uid, username, claimId) {
     paymentId = await pi.createPayment({
       amount: AMOUNT,
       memo: MEMO,
-      metadata: { kind: 'lesson_reward', app: 'vexa', network: 'testnet' },
+      metadata: { kind: 'signin_reward', app: 'vexa', network: 'testnet' },
       uid: uid
     });
     recordPayment(claimId, paymentId, 'created');

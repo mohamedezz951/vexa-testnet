@@ -370,53 +370,111 @@
       if (btn) btn.disabled = false;
     });
   }
-  /* ---------- App-to-User test reward (Testnet only) ---------- */
+  /* ---------- App-to-User test reward (Testnet only) ----------
+     Paid automatically the moment a Pi account signs in, once per account. The
+     owner asked for the gift to arrive with the sign-in itself, the way the
+     testnet apps Pi points at do it, rather than behind a lesson and a second
+     tap. The server still decides whether this account has already been paid;
+     the page only shows what happened. */
   var REWARD_AMOUNT = 0.01;
+  var rewardInFlight = false;
+
   function rewardFor(uid) {
     var r = store.reward;
     return (r && r.uid === uid) ? r : null;
   }
-  function rewardStatus(msg, ok) {
-    var el = document.getElementById('reward-status');
-    if (!el) return;
-    el.textContent = msg;
-    el.className = 'pay-status' + (ok ? ' ok' : '');
+
+  /* Server codes turned into words a user can act on. */
+  function plainRewardError(body, res) {
+    var code = (body && body.error) || '';
+    if (code === 'in_progress') return 'A reward for this account is already being sent. Give it a moment.';
+    if (code === 'ledger_unavailable') return 'The reward service is busy right now. Try again in a minute.';
+    if (code === 'not_configured') return 'The reward is not available right now.';
+    if (code === 'pi_rejected' || code === 'missing_access_token') return 'Pi did not confirm your sign-in for the reward. Open Vexa inside Pi Browser and try again.';
+    if (code === 'wallet_config_error') return 'The app wallet is not set up, so no reward could be sent.';
+    if (code === 'a2u_failed') return 'Pi did not accept the reward payment. Try again in a moment.';
+    if (body && body.message) return body.message;
+    return 'The reward was not sent (' + (code || ('HTTP ' + ((res && res.status) || '?'))) + ').';
   }
-  function rewardCardHtml(lang, level, section, idx) {
-    var current = quizState && quizState.lang === lang && quizState.level === level &&
-      quizState.section === section && quizState.idx === Number(idx) && quizState.finished;
-    var lessonRec = rec(lang, level, section, idx);
-    var passed = current
-      ? Math.round((quizState.correct / quizState.les.quiz.length) * 100) >= 60
-      : !!(lessonRec && lessonRec.best >= 60);
+
+  function setReward(state) {
+    if (!store.piUser || !store.piUser.uid) return;
+    store.reward = state;
+    save();
+    route();
+  }
+
+  /* One send at a time, using the access token the sign-in just produced. */
+  function sendReward(accessToken) {
+    if (!store.piUser || !store.piUser.uid || !accessToken) return Promise.resolve();
+    if (rewardInFlight) return Promise.resolve();
+    var uid = store.piUser.uid;
+    var known = rewardFor(uid);
+    if (known && (known.status === 'paid' || known.status === 'already')) return Promise.resolve();
+    rewardInFlight = true;
+    store.reward = { uid: uid, status: 'sending', at: Date.now() };
+    save();
+    route();
+    return postJson('/api/pi/a2u', { accessToken: accessToken }).then(function (res) {
+      rewardInFlight = false;
+      var body = (res && res.body) || {};
+      if (res && res.ok && body.paid) {
+        store.reward = { uid: uid, status: 'paid', paymentId: body.paymentId || '', txid: body.txid || '', at: Date.now() };
+      } else if (body.error === 'already_paid') {
+        store.reward = { uid: uid, status: 'already', at: Date.now() };
+      } else {
+        store.reward = { uid: uid, status: 'failed', message: plainRewardError(body, res), at: Date.now() };
+      }
+      save();
+      route();
+    }).catch(function (err) {
+      rewardInFlight = false;
+      store.reward = { uid: uid, status: 'failed', message: 'Could not reach the Vexa server: ' + ((err && err.message) || 'unknown'), at: Date.now() };
+      save();
+      route();
+    });
+  }
+
+  function rewardCardHtml() {
     if (!store.piUser || !store.piUser.uid) return '';
-    if (!passed) {
-      return '<p class="muted" id="reward-gate-note">Reward unlocks when you pass this lesson (60% or more). It is paid in Test-Pi (test-\u03c0), which is not real Pi, has no monetary value and cannot be transferred to Pi Mainnet.</p>';
-    }
     var r = rewardFor(store.piUser.uid);
-    var status = r && r.status === 'paid'
-      ? '<div class="pay-status ok" id="reward-status">Sent ' + REWARD_AMOUNT + ' Test-Pi (test-\u03c0). Transaction ' + esc(String(r.txid || '').slice(0, 12)) + '</div>'
-      : (r && r.status === 'already'
-        ? '<div class="pay-status" id="reward-status">This Pi account already claimed its test reward.</div>'
-        : '<div class="pay-status" id="reward-status">Not claimed yet.</div>');
-    var button = (r && (r.status === 'paid' || r.status === 'already')) ? ''
-      : '<button class="btn gold" id="claim-reward" style="margin-top:10px">Claim your Pi reward</button>';
+    var state = r ? r.status : '';
+    var line;
+    if (state === 'sending') {
+      line = '<div class="pay-status pending" id="reward-status">Sending your ' + REWARD_AMOUNT + ' Test-Pi (test-\u03c0) reward\u2026</div>';
+    } else if (state === 'paid') {
+      line = '<div class="pay-status ok" id="reward-status">Sent ' + REWARD_AMOUNT + ' Test-Pi (test-\u03c0). Transaction ' + esc(String(r.txid || '').slice(0, 12)) + '</div>';
+    } else if (state === 'already') {
+      line = '<div class="pay-status" id="reward-status">This Pi account already received its test reward.</div>';
+    } else if (state === 'failed') {
+      line = '<div class="pay-status err" id="reward-status">' + esc(r.message || 'The reward was not sent.') + '</div>';
+    } else {
+      line = '<div class="pay-status" id="reward-status">Not sent yet.</div>';
+    }
+    var button = '';
+    if (!r) {
+      button = '<button class="btn gold" id="claim-reward" style="margin-top:10px">Send my test reward</button>';
+    } else if (state === 'failed') {
+      button = '<button class="btn gold" id="claim-reward" style="margin-top:10px">Try again</button>';
+    }
     return '<div class="card" style="margin-bottom:12px">' +
       '<div class="eyebrow" style="margin:0 0 6px">Testnet reward</div>' +
-      '<div class="name">' + REWARD_AMOUNT + ' Test-Pi (test-\u03c0) for passing the lesson</div>' +
-      '<div class="sub" style="margin-top:4px">Test-Pi (test-\u03c0) is not real Pi. It has no monetary value, it cannot be transferred to Pi Mainnet, and Pi resets the Testnet periodically, so Testnet balances can disappear. One reward per verified Pi account.</div>' +
-      status + button + '</div>';
+      '<div class="name">' + REWARD_AMOUNT + ' Test-Pi (test-\u03c0) for signing in</div>' +
+      '<div class="sub" style="margin-top:4px">Sent once, automatically, the moment you sign in with Pi. Test-Pi (test-\u03c0) is not real Pi: it has no monetary value, it cannot be transferred to Pi Mainnet, and Pi resets the Testnet periodically, so Testnet balances can disappear. One reward per verified Pi account.</div>' +
+      line + button + '</div>';
   }
+
   function bindRewardButton() {
     var claimBtn = document.getElementById('claim-reward');
-    if (claimBtn) claimBtn.addEventListener('click', function () { claimReward(claimBtn); });
+    if (claimBtn) claimBtn.addEventListener('click', function () { retryReward(claimBtn); });
   }
+
   function piAuth(timeoutMs) {
-    /* Pi.authenticate never settles outside Pi Browser, so a claim would sit on
+    /* Pi.authenticate never settles outside Pi Browser, so a send would sit on
        "checking" forever. Race it against a timer and say what happened.
        Pi.init must run before any other SDK call: a returning signed-in user
-       who taps Claim without signing in again in this page load used to hit
-       "Pi Network SDK was not initialized. Call init() before any other
+       who asks for a reward without signing in again in this page load used to
+       hit "Pi Network SDK was not initialized. Call init() before any other
        method." and got no reward at all. */
     return piInit().then(function () {
       return new Promise(function (resolve, reject) {
@@ -436,37 +494,20 @@
       });
     });
   }
-  function claimReward(btn) {
+
+  /* Manual retry, for an account whose automatic send did not go through. */
+  function retryReward(btn) {
     if (!store.piUser || !store.piUser.uid) return;
     if (!window.Pi || typeof window.Pi.authenticate !== 'function') {
-      rewardStatus('Pi sign-in only works inside Pi Browser.', false);
+      setReward({ uid: store.piUser.uid, status: 'failed', message: 'Rewards only work inside Pi Browser.', at: Date.now() });
       return;
     }
-    btn.disabled = true;
-    rewardStatus('Checking your Pi sign-in...', true);
+    if (btn) btn.disabled = true;
     piAuth(12000).then(function (auth) {
       if (!auth || !auth.accessToken) throw new Error('Pi did not return an access token.');
-      rewardStatus('Sending ' + REWARD_AMOUNT + ' Test-Pi (test-\u03c0) from the app wallet...', true);
-      return postJson('/api/pi/a2u', { accessToken: auth.accessToken });
-    }).then(function (r) {
-      btn.disabled = false;
-      var b = (r && r.body) || {};
-      if (r && r.ok && b.paid) {
-        store.reward = { uid: store.piUser.uid, status: 'paid', paymentId: b.paymentId || '', txid: b.txid || '', at: Date.now() };
-        save();
-        rewardStatus('Sent ' + REWARD_AMOUNT + ' Test-Pi (test-\u03c0). Transaction ' + String(b.txid || '').slice(0, 12), true);
-        if (btn && btn.parentNode) btn.parentNode.removeChild(btn);
-      } else if (b.error === 'already_paid') {
-        store.reward = { uid: store.piUser.uid, status: 'already', at: Date.now() };
-        save();
-        rewardStatus('This Pi account already claimed its test reward. Nothing was sent twice.', false);
-        if (btn && btn.parentNode) btn.parentNode.removeChild(btn);
-      } else {
-        rewardStatus('No reward sent: ' + (b.message || b.error || ('HTTP ' + ((r && r.status) || '?'))), false);
-      }
+      return sendReward(auth.accessToken);
     }).catch(function (e) {
-      btn.disabled = false;
-      rewardStatus('No reward sent: ' + ((e && (e.message || e.error)) || 'unknown'), false);
+      setReward({ uid: store.piUser.uid, status: 'failed', message: (e && e.message) || 'The reward was not sent.', at: Date.now() });
     });
   }
 
@@ -552,6 +593,8 @@
         switchIdentity();
         save();
         route();
+        /* The gift goes out with the sign-in itself. Nothing to tap. */
+        sendReward(auth.accessToken);
       });
     }).catch(function (err) {
       var stage = err && err.stage;
@@ -565,11 +608,41 @@
     if (store.piUser && store.piUser.uid) return '';
     return '<div class="card signin">' +
       '<div class="name">Sign in with Pi</div>' +
+      '<div class="sub">Signing in sends you ' + REWARD_AMOUNT + ' Test-Pi (test-\u03c0) once, automatically. Test-Pi is not real Pi and has no monetary value.</div>' +
       '<div class="sub">Guest: lessons and progress work with no account. Everything stays in this browser.</div>' +
       '<div class="sub">Pi: progress is kept for your verified Pi account, in this browser on this device.</div>' +
-      '<div class="sub tiny">Progress is not uploaded to a server in this version.</div>' +
+      '<div class="sub tiny">Sign-in and the reward only work inside the Pi Browser app. If this page opened in an ordinary browser, copy the link below and paste it into Pi Browser\u2019s address bar.</div>' +
       '<button class="btn primary" id="signin" type="button" style="margin-top:12px">Sign in with Pi</button>' +
+      '<button class="btn" id="copy-link" type="button" style="margin-top:10px">Copy this link for Pi Browser</button>' +
       '</div>';
+  }
+
+  /* The copy-link fallback: the one dead end on this page is opening the link in
+     an ordinary browser, where Pi sign-in cannot run. */
+  function copyLink(btn) {
+    var url = location.href;
+    function done() { if (btn) btn.textContent = 'Link copied'; }
+    function legacy() {
+      try {
+        var ta = document.createElement('textarea');
+        ta.value = url;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.top = '-1000px';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        done();
+      } catch (e) {
+        if (btn) btn.textContent = 'Copy the address from the bar above';
+      }
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(url).then(done, legacy);
+    } else {
+      legacy();
+    }
   }
 
   function data(lang) { return (window.VEXA && window.VEXA[lang]) || null; }
@@ -897,6 +970,7 @@
       '<h1>Hi ' + esc(signedInName() || 'there') + '</h1>' +
       '<p class="lead">Pick a language. Every lesson ends with a short quiz; 60% or more marks it complete.</p>' +
       signInCard() +
+      rewardCardHtml() +
       payCardHtml() +
       '<div class="grid two">' + cards + '</div>' +
       (s > 1 ? '<p class="lead" style="margin-top:20px">' + s + ' days in a row. Keep it going.</p>' : '');
@@ -979,7 +1053,6 @@
       '<div class="eyebrow">' + esc(l.name) + ' \u00B7 ' + lv + '</div>' +
       '<h1>' + esc(les.t) + '</h1>' +
       body +
-      '<div id="reward-slot">' + rewardCardHtml(id, lv, sec, idx) + '</div>' +
       '<div id="quiz"></div>';
   }
 
@@ -1169,11 +1242,6 @@
       markDay();
       syncBadges();
       save();
-      var rewardSlot = document.getElementById('reward-slot');
-      if (rewardSlot) {
-        rewardSlot.innerHTML = rewardCardHtml(quizState.lang, quizState.level, quizState.section, quizState.idx);
-        bindRewardButton();
-      }
       renderQuiz();
     });
   }
@@ -1238,6 +1306,8 @@
     }
     var signinBtn = document.getElementById('signin');
     if (signinBtn) signinBtn.addEventListener('click', signIn);
+    var copyBtn = document.getElementById('copy-link');
+    if (copyBtn) copyBtn.addEventListener('click', function () { copyLink(copyBtn); });
     var payBtn = document.getElementById('pay');
     if (payBtn) payBtn.onclick = function () { startPay(payBtn); };
     var payCheckBtn = document.getElementById('pay-check');

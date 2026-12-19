@@ -443,3 +443,11 @@ img.logo-mark.small{display:block;object-fit:cover;background:none;flex:0 0 auto
 }
 .notice[hidden]{display:none}
 
+
+/* testnet marker: the same signal the other testnet apps carry */
+.tnetbadge{
+  display:block;width:max-content;max-width:calc(100% - 32px);
+  margin:12px auto 0;padding:5px 12px;border-radius:999px;
+  font-size:12px;font-weight:600;letter-spacing:.02em;
+  color:#0b1020;background:#e7c27d;border:1px solid rgba(0,0,0,.10);
+}

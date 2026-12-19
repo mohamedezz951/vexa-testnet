@@ -2,8 +2,8 @@
 // Route: POST /api/pi/a2u   body: { accessToken, uid }
 //
 // Sends a small App-to-User (A2U) Test-Pi reward to the signed-in Pioneer and
-// completes it. This is the app wallet paying the user, the opposite direction
-// from /api/pi/approve + /api/pi/complete (which take a User-to-App payment).
+// completes it: the app wallet paying the user. It is the only payment path in
+// the app; there is no User-to-App payment any more.
 //
 // Env:
 //   PI_API_KEY      Server API key of the Testnet app (same value the other

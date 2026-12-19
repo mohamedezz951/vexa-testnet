@@ -402,26 +402,16 @@ h1{font-size:22px;margin:6px 0 4px}
 .grid.three .card .ring{display:none}
 .grid.three .card .name{min-width:28px}
 .grid.three .card .sub{margin-left:2px!important;white-space:nowrap}
-/* Pi payment card (1 Test-Pi on Testnet) */
-.card.pay{border-color:rgba(76,125,255,.34);background:linear-gradient(170deg,rgba(76,125,255,.12),rgba(76,125,255,.02))}
-.pay-status{
+/* status pill: used by the sign-in reward card */
+.status-pill{
   margin-top:12px;padding:10px 12px;border-radius:var(--r-sm);
   border:1px solid var(--hair-strong);background:rgba(10,18,38,.6);
   color:var(--text-dim);font-size:13px;line-height:1.55;word-break:break-word;
 }
-.pay-status[hidden]{display:none}
-.pay-status.ok{border-color:rgba(61,220,151,.45);background:rgba(61,220,151,.10);color:#c9f6e2}
-.pay-status.err{border-color:rgba(255,122,122,.45);background:rgba(255,122,122,.10);color:#ffd6d6}
-.pay-status.pending{border-color:rgba(231,194,125,.4);background:rgba(231,194,125,.08);color:#f0e3c6}
-.pay-receipt{
-  margin-top:10px;padding:12px;border-radius:var(--r-sm);
-  border:1px solid var(--hair);background:rgba(7,12,28,.5);
-}
-.pay-row{display:flex;gap:10px;justify-content:space-between;align-items:flex-start;padding:4px 0;font-size:12.5px;line-height:1.5}
-.pay-row .k{color:var(--text-mute);flex:0 0 auto}
-.pay-row .v{color:var(--text);text-align:right;word-break:break-all;font-variant-numeric:tabular-nums}
-.pay-row .v a{color:#8ea2d6}
-.pay-ok{margin-top:8px;font-size:12.5px;color:var(--good)}
+.status-pill[hidden]{display:none}
+.status-pill.ok{border-color:rgba(61,220,151,.45);background:rgba(61,220,151,.10);color:#c9f6e2}
+.status-pill.err{border-color:rgba(255,122,122,.45);background:rgba(255,122,122,.10);color:#ffd6d6}
+.status-pill.pending{border-color:rgba(231,194,125,.4);background:rgba(231,194,125,.08);color:#f0e3c6}
 
 /* drawn flags inline with text */
 svg.flag-inline{display:inline-block;width:1.15em;height:.78em;vertical-align:-.06em;margin-right:.4em;border-radius:2px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.18)}

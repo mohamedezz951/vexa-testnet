@@ -4,6 +4,7 @@
   "type": "module",
   "description": "Vexa language learning app — Pi Testnet build",
   "dependencies": {
+    "@vercel/blob": "^3.0.0",
     "pi-backend": "^0.1.3"
   }
 }

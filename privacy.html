@@ -63,7 +63,7 @@
     <li>the language you picked for meanings and translations</li>
     <li>if you signed in: your Pi user ID and username</li>
   </ul>
-  <p>Vexa keeps no database of users. A different browser, a different device, or cleared site data starts fresh.</p>
+  <p>Vexa keeps no database of users or profiles: the only thing it records on the server is the reward ledger described below, and that holds a hash of an account, not the account. A different browser, a different device, or cleared site data starts fresh.</p>
 
   <h2>One-time copy when you sign in</h2>
   <p>If you sign in on a device that already has guest progress, and your Pi account has no progress yet, the app copies that device progress into your Pi profile once, so you continue where you were. The copy stays on the same device and is not uploaded. Your guest progress is left as it was, and the copy does not run a second time for that account on that device.</p>
@@ -79,7 +79,7 @@
   <p>The only outside code the app loads is Pi's sign-in script from <code>sdk.minepi.com</code>, which is required for signing in with Pi.</p>
 
   <h2>Server and logs</h2>
-  <p>The app has two small server functions: one verifies a Pi sign-in, the other sends a test reward to a signed-in account. Neither stores the access token or your profile. The reward function keeps a short-lived record in memory of the payments it has created and the accounts it has paid, which resets when the server restarts. Like any website, the hosting provider keeps standard technical logs, such as the time of a request, the address requested and the IP address, for security and reliability.</p>
+  <p>The app has two small server functions: one verifies a Pi sign-in, the other sends a test reward to a signed-in account. Neither stores the access token or your profile. To keep the promise that a Pi account is paid once, the reward function records which accounts it has already paid: a hash of the account, the payment id, the transaction id, the amount and the time. That record is kept in the app's own storage so it survives a restart; it never holds your Pi user ID, your username or your wallet address. The reward function also writes one line to the hosting provider's log for each claim attempt, with the time, a short hash of the account and the outcome, so a claim that fails can be found and fixed. Like any website, the hosting provider keeps standard technical logs, such as the time of a request, the address requested and the IP address, for security and reliability.</p>
 
   <h2>Removing your data</h2>
   <p>Clearing the site data for this app in your browser settings deletes everything Vexa has stored on that device. While you are signed out, "Reset all progress" on the Progress screen clears the lesson records for that profile. Your Pi account is separate: Vexa does not control it, and neither action changes it.</p>

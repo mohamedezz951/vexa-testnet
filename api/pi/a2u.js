@@ -17,6 +17,7 @@
 
 import * as piBackend from 'pi-backend';
 import { createHash } from 'node:crypto';
+import { head as blobHeadRaw, put as blobPutRaw, del as blobDelRaw } from '@vercel/blob';
 
 // pi-backend is CommonJS with a default export; resolve the class across both
 // module shapes so this file works whether Vercel keeps it ESM or bundles it.
@@ -151,6 +152,133 @@ function ledgerState(uid) {
   return { completed: completed, pending: pending };
 }
 
+/* ---------- durable ledger: Vercel Blob when the project has a store ----------
+   The lists above cannot keep the "one reward per account" promise: a cold
+   start forgets them, so the same account could be paid twice. When the
+   project has a Blob store (BLOB_READ_WRITE_TOKEN), the claim is decided by the
+   store instead: a paid marker per account, and a short-lived pending marker so
+   two taps in flight cannot both pay. The marker holds a hash of the account,
+   the payment id and the txid, never the uid itself and never a wallet address.
+   Without the token the function falls back to memory, and the readiness probe
+   says which one is in force. */
+const BLOB_PAID_PREFIX = 'vexa-rewards/paid/';
+const BLOB_PENDING_PREFIX = 'vexa-rewards/pending/';
+const BLOB_PENDING_TTL_MS = 10 * 60 * 1000;
+let blobAccess = null;
+
+function ledgerToken() {
+  return clean(process.env.BLOB_READ_WRITE_TOKEN);
+}
+
+function ledgerMode() {
+  return ledgerToken() ? 'blob' : 'memory';
+}
+
+function accountKey(uid) {
+  return createHash('sha256').update('uid:' + String(uid)).digest('hex').slice(0, 40);
+}
+
+function isBlobNotFound(err) {
+  if (!err) return false;
+  return /NotFound/i.test(String(err.name || '')) ||
+    /not_?found/i.test(String(err.code || '')) ||
+    /does not exist|not found/i.test(String(err.message || ''));
+}
+
+async function blobHead(pathname) {
+  try {
+    return await blobHeadRaw(pathname, { token: ledgerToken() });
+  } catch (err) {
+    if (isBlobNotFound(err)) return null;
+    throw err;
+  }
+}
+
+async function blobWrite(pathname, data, allowOverwrite) {
+  const modes = blobAccess ? [blobAccess] : ['public', 'private'];
+  let lastError = null;
+  for (const access of modes) {
+    try {
+      const out = await blobPutRaw(pathname, JSON.stringify(data), {
+        token: ledgerToken(),
+        access: access,
+        allowOverwrite: Boolean(allowOverwrite),
+        addRandomSuffix: false,
+        contentType: 'application/json'
+      });
+      blobAccess = access;
+      return out;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError || new Error('blob write failed');
+}
+
+async function blobRemove(pathname) {
+  try {
+    await blobDelRaw(pathname, { token: ledgerToken() });
+  } catch (err) {
+    /* A cleanup failure must never change the payment result. */
+  }
+}
+
+/* One claim per account, decided by the store rather than by this instance.
+   Returns paid / pending / claimed (this request owns the slot). */
+async function claimInBlob(uid) {
+  const key = accountKey(uid);
+  const paidPath = BLOB_PAID_PREFIX + key + '.json';
+  const pendingPath = BLOB_PENDING_PREFIX + key + '.json';
+
+  if (await blobHead(paidPath)) return { state: 'paid', key: key, paidPath: paidPath, pendingPath: pendingPath };
+
+  const pending = await blobHead(pendingPath);
+  if (pending) {
+    const at = pending.uploadedAt instanceof Date ? pending.uploadedAt.getTime() : Date.parse(pending.uploadedAt || '');
+    const age = Date.now() - at;
+    if (Number.isFinite(age) && age < BLOB_PENDING_TTL_MS) {
+      return { state: 'pending', key: key, paidPath: paidPath, pendingPath: pendingPath };
+    }
+    await blobWrite(pendingPath, { state: 'pending', at: new Date().toISOString(), takeover: true }, true);
+    return { state: 'claimed', key: key, paidPath: paidPath, pendingPath: pendingPath };
+  }
+
+  try {
+    await blobWrite(pendingPath, { state: 'pending', at: new Date().toISOString() }, false);
+    return { state: 'claimed', key: key, paidPath: paidPath, pendingPath: pendingPath };
+  } catch (err) {
+    // Lost the race: someone else claimed between the two reads.
+    if (await blobHead(paidPath)) return { state: 'paid', key: key, paidPath: paidPath, pendingPath: pendingPath };
+    return { state: 'pending', key: key, paidPath: paidPath, pendingPath: pendingPath };
+  }
+}
+
+async function markPaidInBlob(claim, body, state) {
+  await blobWrite(claim.paidPath, {
+    state: state || 'paid',
+    at: new Date().toISOString(),
+    paymentId: (body && body.paymentId) || '',
+    txid: (body && body.txid) || '',
+    amount: AMOUNT,
+    network: 'testnet'
+  }, true);
+  await blobRemove(claim.pendingPath);
+}
+
+/* One line per attempt, so a claim that never pays can be found without
+   reading the chain. The account is a short hash, not the uid. */
+function logClaim(fields) {
+  try {
+    console.log(JSON.stringify(Object.assign({
+      evt: 'reward_claim',
+      at: new Date().toISOString(),
+      ledger: ledgerMode()
+    }, fields)));
+  } catch (err) {
+    /* Logging must never change the outcome. */
+  }
+}
+
 async function sendReward(apiKey, walletSeed, uid, username) {
   const pi = new PiNetwork(apiKey, walletSeed);
   let paymentId = '';
@@ -276,6 +404,8 @@ export default async function handler(req, res) {
         }
       }
     }
+    info.ledger = ledgerMode();
+    info.durable = info.ledger === 'blob';
     info.ready = !!(probeKey && info.wallet);
     return res.status(200).json(info);
   }
@@ -321,19 +451,51 @@ export default async function handler(req, res) {
     });
   }
 
-  const state = ledgerState(uid);
-  if (paid.has(uid) || state.completed) {
-    return res.status(409).json({
-      error: 'already_paid',
-      message: 'This Pi account already received its test reward on this deployment.'
-    });
-  }
-  if (inFlight.has(uid) || state.pending) {
-    return res.status(409).json({
-      error: 'in_progress',
-      paymentId: (state.pending && state.pending.paymentId) || undefined,
-      message: 'A reward for this Pi account is already being sent.'
-    });
+  const mode = ledgerMode();
+  const user = accountKey(uid).slice(0, 12);
+  let claim = null;
+
+  if (mode === 'blob') {
+    try {
+      claim = await claimInBlob(uid);
+    } catch (err) {
+      logClaim({ user: user, outcome: 'ledger_error', detail: String((err && err.message) || err).slice(0, 160) });
+      return res.status(503).json({
+        error: 'ledger_unavailable',
+        message: 'The reward ledger is not reachable right now, so no reward was sent. Try again in a moment.'
+      });
+    }
+    if (claim.state === 'paid') {
+      logClaim({ user: user, outcome: 'already_paid' });
+      return res.status(409).json({
+        error: 'already_paid',
+        message: 'This Pi account already received its test reward.'
+      });
+    }
+    if (claim.state === 'pending') {
+      logClaim({ user: user, outcome: 'in_progress' });
+      return res.status(409).json({
+        error: 'in_progress',
+        message: 'A reward for this Pi account is already being sent.'
+      });
+    }
+  } else {
+    const state = ledgerState(uid);
+    if (paid.has(uid) || state.completed) {
+      logClaim({ user: user, outcome: 'already_paid', memory_only: true });
+      return res.status(409).json({
+        error: 'already_paid',
+        message: 'This Pi account already received its test reward on this deployment.'
+      });
+    }
+    if (inFlight.has(uid) || state.pending) {
+      logClaim({ user: user, outcome: 'in_progress', memory_only: true });
+      return res.status(409).json({
+        error: 'in_progress',
+        paymentId: (state.pending && state.pending.paymentId) || undefined,
+        message: 'A reward for this Pi account is already being sent.'
+      });
+    }
   }
 
   inFlight.add(uid);
@@ -341,7 +503,27 @@ export default async function handler(req, res) {
     const out = await serialised(function () {
       return sendReward(apiKey, wallet.seed, uid, who.username);
     });
-    return res.status(out.status).json(out.body);
+    const body = out.body || {};
+    if (claim) {
+      // A payment id that exists must never be forgotten: a retry has to answer
+      // with that id instead of paying a second time.
+      const paidNow = out.status === 200 && body.paid;
+      if (paidNow || body.paymentId) {
+        await markPaidInBlob(claim, body, paidNow ? 'paid' : 'unconfirmed').catch(function () {});
+      } else {
+        await blobRemove(claim.pendingPath).catch(function () {});
+      }
+    }
+    logClaim({
+      user: user,
+      outcome: (out.status === 200 && body.paid) ? 'paid' : 'failed',
+      status: out.status,
+      step: body.step,
+      paymentId: body.paymentId || undefined,
+      txid: body.txid || undefined,
+      error: body.error || undefined
+    });
+    return res.status(out.status).json(body);
   } finally {
     inFlight.delete(uid);
   }

@@ -257,7 +257,7 @@
           done = true;
           reject(new Error('Pi did not answer. Open Vexa inside Pi Browser and try again.'));
         }, timeoutMs);
-        window.Pi.authenticate(['username', 'payments', 'wallet_address']).then(function (auth) {
+        window.Pi.authenticate(['username', 'wallet_address']).then(function (auth) {
           if (done) return;
           done = true; clearTimeout(timer); resolve(auth);
         }).catch(function (e) {
@@ -356,8 +356,9 @@
       }
     } catch (e) {}
     init.then(function () {
-      /* Testnet asks for payments and wallet_address as well, so the test reward can be sent */
-      return window.Pi.authenticate(['username', 'payments', 'wallet_address']);
+      /* Testnet asks for the wallet address as well: the server-side reward is paid to the
+         uid, and Pi only reveals the recipient's wallet to an app the Pioneer shared it with. */
+      return window.Pi.authenticate(['username', 'wallet_address']);
     }).then(function (auth) {
       if (!auth || !auth.accessToken) throw { stage: 'auth' };
       return piVerify(auth.accessToken).then(function (res) {

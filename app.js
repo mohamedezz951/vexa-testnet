@@ -402,20 +402,26 @@
   }
   function piAuth(timeoutMs) {
     /* Pi.authenticate never settles outside Pi Browser, so a claim would sit on
-       "checking" forever. Race it against a timer and say what happened. */
-    return new Promise(function (resolve, reject) {
-      var done = false;
-      var timer = setTimeout(function () {
-        if (done) return;
-        done = true;
-        reject(new Error('Pi did not answer. Open Vexa inside Pi Browser and try again.'));
-      }, timeoutMs);
-      window.Pi.authenticate(['username', 'payments', 'wallet_address'], onIncomplete).then(function (auth) {
-        if (done) return;
-        done = true; clearTimeout(timer); resolve(auth);
-      }).catch(function (e) {
-        if (done) return;
-        done = true; clearTimeout(timer); reject(e);
+       "checking" forever. Race it against a timer and say what happened.
+       Pi.init must run before any other SDK call: a returning signed-in user
+       who taps Claim without signing in again in this page load used to hit
+       "Pi Network SDK was not initialized. Call init() before any other
+       method." and got no reward at all. */
+    return piInit().then(function () {
+      return new Promise(function (resolve, reject) {
+        var done = false;
+        var timer = setTimeout(function () {
+          if (done) return;
+          done = true;
+          reject(new Error('Pi did not answer. Open Vexa inside Pi Browser and try again.'));
+        }, timeoutMs);
+        window.Pi.authenticate(['username', 'payments', 'wallet_address'], onIncomplete).then(function (auth) {
+          if (done) return;
+          done = true; clearTimeout(timer); resolve(auth);
+        }).catch(function (e) {
+          if (done) return;
+          done = true; clearTimeout(timer); reject(e);
+        });
       });
     });
   }

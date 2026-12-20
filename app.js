@@ -143,6 +143,49 @@
     }
     return piReady;
   }
+  /* ---------- the gift counter ----------
+     How many wallets have received the reward, read from the ledger itself
+     (/api/pi/a2u) rather than from this browser, so it stays right after any
+     deploy. The cap is a number to show, nothing more: it never stops a
+     payment, and the line reads "completed" from the cap upward however far
+     past it the count runs (7 of 5, 15 of 5). */
+  var giftCountData = null;
+
+  function arNum(n) {
+    try { return Number(n).toLocaleString('ar-EG'); } catch (e) { return String(n); }
+  }
+
+  function applyGiftCount() {
+    if (!giftCountData) return;
+    var paid = giftCountData.paid;
+    var cap = giftCountData.maxRewards;
+    if (typeof paid !== 'number' || typeof cap !== 'number' || !(cap > 0)) return;
+    var done = paid >= cap;
+    var text = '\u0627\u0644\u0647\u062f\u064a\u0629 \u0648\u0635\u0644\u062a \u0644\u0640 ' + arNum(paid) +
+      ' \u0645\u062d\u0627\u0641\u0638 \u0645\u0646 \u0623\u0635\u0644 ' + arNum(cap) +
+      (done ? ' \u2014 \u0627\u0643\u062a\u0645\u0644\u062a' : '');
+    var els = document.querySelectorAll('.gift-count');
+    for (var i = 0; i < els.length; i++) {
+      els[i].textContent = text;
+      els[i].className = 'gift-count' + (done ? ' done' : '');
+      els[i].hidden = false;
+    }
+  }
+
+  function loadGiftCount() {
+    if (giftCountData) return;
+    fetch('/api/pi/a2u', { headers: { Accept: 'application/json' } }).then(function (r) {
+      return r.json();
+    }).then(function (d) {
+      if (d && typeof d.paid === 'number' && typeof d.maxRewards === 'number') {
+        giftCountData = { paid: d.paid, maxRewards: d.maxRewards };
+        applyGiftCount();
+      }
+    }).catch(function () {
+      /* No server, no line: it stays hidden and nothing else changes. */
+    });
+  }
+
   /* ---------- App-to-User test reward (Testnet only) ----------
      Paid automatically the moment a Pi account signs in, once per account. The
      owner asked for the gift to arrive with the sign-in itself, the way the
@@ -234,7 +277,9 @@
       '<div class="eyebrow" style="margin:0 0 6px">Testnet reward</div>' +
       '<div class="name">' + REWARD_AMOUNT + ' Test-Pi (test-\u03c0) for signing in</div>' +
       '<div class="sub" style="margin-top:4px">Sent once, automatically, the moment you sign in with Pi. Test-Pi (test-\u03c0) is not real Pi: it has no monetary value, it cannot be transferred to Pi Mainnet, and Pi resets the Testnet periodically, so Testnet balances can disappear. One reward per verified Pi account.</div>' +
-      line + button + '</div>';
+      line + button +
+      '<p class="gift-count" dir="rtl" role="status" aria-live="polite" hidden></p>' +
+      '</div>';
   }
 
   function bindRewardButton() {
@@ -401,6 +446,7 @@
       '<div class="sub tiny">Sign-in and the reward only work inside the Pi Browser app. If this page opened in an ordinary browser, copy the link below and paste it into Pi Browser\u2019s address bar.</div>' +
       '<button class="btn primary" id="signin" type="button" style="margin-top:12px">Sign in with Pi</button>' +
       '<button class="btn" id="copy-link" type="button" style="margin-top:10px">Copy this link for Pi Browser</button>' +
+      '<p class="gift-count" dir="rtl" role="status" aria-live="polite" hidden></p>' +
       '</div>';
   }
 
@@ -1097,6 +1143,8 @@
     var homeSignout = document.getElementById('home-signout');
     if (homeSignout) homeSignout.addEventListener('click', signOut);
     bindRewardButton();
+    applyGiftCount();
+    loadGiftCount();
     var signout = document.getElementById('signout');
     if (signout) signout.addEventListener('click', signOut);
     var reset = document.getElementById('reset');

@@ -17,7 +17,7 @@
 
 import * as piBackend from 'pi-backend';
 import { createHash } from 'node:crypto';
-import { head as blobHeadRaw, put as blobPutRaw, del as blobDelRaw } from '@vercel/blob';
+import { head as blobHeadRaw, put as blobPutRaw, del as blobDelRaw, list as blobListRaw } from '@vercel/blob';
 
 // pi-backend is CommonJS with a default export; resolve the class across both
 // module shapes so this file works whether Vercel keeps it ESM or bundles it.
@@ -26,12 +26,40 @@ const PiNetwork = (piBackend.default && piBackend.default.default) || piBackend.
 const AMOUNT = 0.01;
 const MEMO = 'Vexa sign-in reward';
 
+/* The wallets that were already paid before there was a durable ledger. Read
+   from the Pi Testnet chain on 21 December 2026: the app wallet
+   GAW5BHMXHNMRWATGKHNZPS3VICZD2UI6IXQAS4AEBG57LBKJ333VQA7V had sent exactly
+   seven 0.01 Test-Pi rewards, to these seven wallets (five on 13 December, two
+   on 20 December). They are paid for good: their keys are refused before any
+   store is consulted, so a redeploy, a cold start or a missing Blob store can
+   never pay one of them twice. */
+const BACKFILL_WALLETS = [
+  'GCSRZYIWJJ7S45GFOYZWRVN3SNREJRMCTZOLBXMRZO6WS4EQE3NEXWWR',
+  'GBVNLTQPNOX2ASGQHNJBJPRYGPOWNY65ZSPBO2UNAJU22MFAHUO3P72B',
+  'GD5Z6Y2QC5YAQTOTMLHPR6OT3HPHX443YJGRZYWUE65UTMTY4ULDX6AQ',
+  'GBXDBPEG6Z5XLX7ZQBUQGXKYY4GOSEQQVLIE4F7E26AJBM7YHTU5DKRE',
+  'GARGR3ZIEP7WUKK36DY74NDRL6A2WIQPG2EULULS7ZDUJJB7V2LIJF3O',
+  'GCR6XB7JBBFTP2BQB7IQFZ3V55ERCKS5ZX6YETAF2EHNE7HYXZVHMCU2',
+  'GAYTYVRMTKRBHMTH5BMI2MO6YNBXUXK2NDDND6FAQVWU6LR2WL2NZEL6'
+];
+
+/* The counter's cap. It is a number to show, never a rule that stops a
+   payment: the gift keeps going to every new wallet however far past it the
+   count runs, and the line says "completed" from the cap upward. */
+function maxRewards() {
+  const raw = Number.parseInt(clean(process.env.PI_REWARD_MAX) || '', 10);
+  return Number.isFinite(raw) && raw > 0 && raw <= 50 ? raw : 5;
+}
+
 // One reward per Pi account, per running instance of this function. This is a
 // small in-memory guard, not a database: it stops a double tap and a quick
 // repeat, and it resets when Vercel starts a fresh instance. A real payout
 // service would keep the uid/paymentId ledger in a database.
 const paid = new Set();
 const inFlight = new Set();
+/* The wallets paid by this instance, counted once each: the primary key only,
+   so a wallet and its uid alias cannot be counted twice. */
+const paidWallets = new Set();
 
 function clean(v) {
   // Env values have picked up invisible characters before (a U+200F at the
@@ -100,7 +128,12 @@ async function verifyToken(apiKey, token) {
       let data = null;
       try { data = JSON.parse(text); } catch (e) {}
       if (r.ok && data && data.uid) {
-        return { ok: true, uid: String(data.uid), username: data.username || '' };
+        return {
+          ok: true,
+          uid: String(data.uid),
+          username: data.username || '',
+          wallet: typeof data.wallet_address === 'string' ? data.wallet_address.trim() : ''
+        };
       }
       last = { status: r.status, message: (data && (data.message || data.error)) || String(text).slice(0, 200) };
       if (r.status !== 401 && r.status !== 403) break;
@@ -163,11 +196,18 @@ function ledgerState(uid) {
    says which one is in force. */
 const BLOB_PAID_PREFIX = 'vexa-rewards/paid/';
 const BLOB_PENDING_PREFIX = 'vexa-rewards/pending/';
+/* The uid key written alongside a wallet-keyed marker, so the same account is
+   recognised whether Pi hands back a wallet address or not. Never counted. */
+const BLOB_ALIAS_PREFIX = 'vexa-rewards/uid/';
 const BLOB_PENDING_TTL_MS = 10 * 60 * 1000;
 let blobAccess = null;
 
 function ledgerToken() {
-  return clean(process.env.BLOB_READ_WRITE_TOKEN);
+  /* A Vercel Blob store connected to the project sets BLOB_READ_WRITE_TOKEN.
+     The Dalil testnet app keeps its store token in PI_REWARDS_READ_WRITE_TOKEN,
+     so the same token can be copied here and both apps share one store, each
+     under its own prefix. Either name turns the durable ledger on. */
+  return clean(process.env.PI_REWARDS_READ_WRITE_TOKEN) || clean(process.env.BLOB_READ_WRITE_TOKEN);
 }
 
 function ledgerMode() {
@@ -190,6 +230,17 @@ function accountKey(uid) {
   const stamp = window ? ':' + Math.floor(Date.now() / (window * 60000)) : '';
   return createHash('sha256').update('uid:' + String(uid) + stamp).digest('hex').slice(0, 40);
 }
+
+/* The reward is one per wallet, which is what the chain shows and what the
+   count is about. Pi's /me carries the wallet address when the Pioneer granted
+   the wallet_address scope; when it does not, the account key stands in. */
+function walletKey(address) {
+  const window = repeatMinutes();
+  const stamp = window ? ':' + Math.floor(Date.now() / (window * 60000)) : '';
+  return createHash('sha256').update('w:' + String(address).toLowerCase() + stamp).digest('hex').slice(0, 40);
+}
+
+const BACKFILL_KEYS = new Set(BACKFILL_WALLETS.map(function (address) { return walletKey(address); }));
 
 function isBlobNotFound(err) {
   if (!err) return false;
@@ -275,6 +326,22 @@ async function markPaidInBlob(claim, body, state) {
     network: 'testnet'
   }, true);
   await blobRemove(claim.pendingPath);
+}
+
+/* How many wallets have received the reward: the seven that were paid before
+   the ledger existed, plus every paid marker in the store. Never clamped, so a
+   count past the cap reads as it is (7 of 5, 15 of 5). */
+async function paidWalletCount() {
+  if (ledgerMode() === 'blob') {
+    const listed = await blobListRaw({ prefix: BLOB_PAID_PREFIX, token: ledgerToken(), limit: 1000 });
+    const extra = (listed.blobs || []).filter(function (b) {
+      const key = String(b.pathname || '').slice(BLOB_PAID_PREFIX.length).replace(/\.json$/, '');
+      return !BACKFILL_KEYS.has(key);
+    }).length;
+    return BACKFILL_KEYS.size + extra;
+  }
+  const memory = Array.from(paidWallets).filter(function (k) { return !BACKFILL_KEYS.has(k); });
+  return BACKFILL_KEYS.size + memory.length;
 }
 
 /* One line per attempt, so a claim that never pays can be found without
@@ -419,6 +486,12 @@ export default async function handler(req, res) {
     info.ledger = ledgerMode();
     info.durable = info.ledger === 'blob';
     info.repeat_window_minutes = repeatMinutes();
+    info.maxRewards = maxRewards();
+    try {
+      info.paid = await paidWalletCount();
+    } catch (err) {
+      info.paid = null;
+    }
     info.ready = !!(probeKey && info.wallet);
     return res.status(200).json(info);
   }
@@ -465,13 +538,33 @@ export default async function handler(req, res) {
   }
 
   const mode = ledgerMode();
-  const claimId = accountKey(uid);
+  const uidKey = accountKey(uid);
+  const pioneerWallet = who.wallet || '';
+  /* One reward per wallet: the wallet is what the chain counts and what the
+     counter shows. The uid key is kept beside it so the same account is still
+     recognised when Pi does not hand back an address. */
+  const claimId = pioneerWallet ? walletKey(pioneerWallet) : uidKey;
   const user = claimId.slice(0, 12);
   let claim = null;
+
+  /* The wallets paid before the durable ledger existed are refused first, so
+     nothing about them depends on a store being present. */
+  if (BACKFILL_KEYS.has(claimId) || (claimId !== uidKey && BACKFILL_KEYS.has(uidKey))) {
+    logClaim({ user: user, outcome: 'already_paid', backfill: true });
+    return res.status(409).json({
+      error: 'already_paid',
+      message: 'This Pi account already received its test reward.'
+    });
+  }
 
   if (mode === 'blob') {
     try {
       claim = await claimInBlob(claimId);
+      if (claim.state !== 'paid' && await blobHead(BLOB_ALIAS_PREFIX + uidKey + '.json')) {
+        /* This account was paid earlier, recorded under its uid as well. It is
+           found whether or not Pi hands back an address this time. */
+        claim = { state: 'paid' };
+      }
     } catch (err) {
       logClaim({ user: user, outcome: 'ledger_error', detail: String((err && err.message) || err).slice(0, 160) });
       return res.status(503).json({
@@ -495,14 +588,14 @@ export default async function handler(req, res) {
     }
   } else {
     const state = ledgerState(claimId);
-    if (paid.has(claimId) || state.completed) {
+    if (paid.has(claimId) || paid.has(uidKey) || state.completed) {
       logClaim({ user: user, outcome: 'already_paid', memory_only: true });
       return res.status(409).json({
         error: 'already_paid',
         message: 'This Pi account already received its test reward on this deployment.'
       });
     }
-    if (inFlight.has(claimId) || state.pending) {
+    if (inFlight.has(claimId) || inFlight.has(uidKey) || state.pending) {
       logClaim({ user: user, outcome: 'in_progress', memory_only: true });
       return res.status(409).json({
         error: 'in_progress',
@@ -513,6 +606,7 @@ export default async function handler(req, res) {
   }
 
   inFlight.add(claimId);
+  inFlight.add(uidKey);
   try {
     const out = await serialised(function () {
       return sendReward(apiKey, wallet.seed, uid, who.username, claimId);
@@ -524,6 +618,10 @@ export default async function handler(req, res) {
       const paidNow = out.status === 200 && body.paid;
       if (paidNow || body.paymentId) {
         await markPaidInBlob(claim, body, paidNow ? 'paid' : 'unconfirmed').catch(function () {});
+        if (claimId !== uidKey) {
+          /* The same account, found next time by its uid alone. Not counted. */
+          await blobWrite(BLOB_ALIAS_PREFIX + uidKey + '.json', { primary: claimId, at: new Date().toISOString() }, true).catch(function () {});
+        }
       } else {
         await blobRemove(claim.pendingPath).catch(function () {});
       }
@@ -537,8 +635,13 @@ export default async function handler(req, res) {
       txid: body.txid || undefined,
       error: body.error || undefined
     });
+    if (out.status === 200 && body.paid) {
+      paid.add(uidKey);
+      paidWallets.add(claimId);
+    }
     return res.status(out.status).json(body);
   } finally {
     inFlight.delete(claimId);
+    inFlight.delete(uidKey);
   }
 }

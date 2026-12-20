@@ -210,8 +210,28 @@ function ledgerToken() {
   return clean(process.env.PI_REWARDS_READ_WRITE_TOKEN) || clean(process.env.BLOB_READ_WRITE_TOKEN);
 }
 
+/* A store connected to this project in the Vercel dashboard may be wired up
+   either way: with a long-lived read-write token in BLOB_READ_WRITE_TOKEN (or
+   the same value under PI_REWARDS_READ_WRITE_TOKEN, which is how the Dalil app
+   keeps it), or with Vercel's OpenID Connect connection, which sets
+   BLOB_STORE_ID and rotates VERCEL_OIDC_TOKEN itself. Either one turns the
+   durable ledger on; the token is only passed to the SDK when it exists, so the
+   OIDC route is used otherwise. */
+function ledgerStoreId() {
+  return clean(process.env.BLOB_STORE_ID);
+}
+
 function ledgerMode() {
-  return ledgerToken() ? 'blob' : 'memory';
+  return (ledgerToken() || ledgerStoreId()) ? 'blob' : 'memory';
+}
+
+/* Pass a token only when there is one: an explicit empty token would stop the
+   SDK from falling back to OIDC. */
+function blobAuth(extra) {
+  const out = Object.assign({}, extra || {});
+  const token = ledgerToken();
+  if (token) out.token = token;
+  return out;
 }
 
 /* One reward per account is the rule. On testnet the owner needs to run the
@@ -251,7 +271,7 @@ function isBlobNotFound(err) {
 
 async function blobHead(pathname) {
   try {
-    return await blobHeadRaw(pathname, { token: ledgerToken() });
+    return await blobHeadRaw(pathname, blobAuth());
   } catch (err) {
     if (isBlobNotFound(err)) return null;
     throw err;
@@ -263,13 +283,12 @@ async function blobWrite(pathname, data, allowOverwrite) {
   let lastError = null;
   for (const access of modes) {
     try {
-      const out = await blobPutRaw(pathname, JSON.stringify(data), {
-        token: ledgerToken(),
+      const out = await blobPutRaw(pathname, JSON.stringify(data), blobAuth({
         access: access,
         allowOverwrite: Boolean(allowOverwrite),
         addRandomSuffix: false,
         contentType: 'application/json'
-      });
+      }));
       blobAccess = access;
       return out;
     } catch (err) {
@@ -281,7 +300,7 @@ async function blobWrite(pathname, data, allowOverwrite) {
 
 async function blobRemove(pathname) {
   try {
-    await blobDelRaw(pathname, { token: ledgerToken() });
+    await blobDelRaw(pathname, blobAuth());
   } catch (err) {
     /* A cleanup failure must never change the payment result. */
   }
@@ -333,7 +352,7 @@ async function markPaidInBlob(claim, body, state) {
    count past the cap reads as it is (7 of 5, 15 of 5). */
 async function paidWalletCount() {
   if (ledgerMode() === 'blob') {
-    const listed = await blobListRaw({ prefix: BLOB_PAID_PREFIX, token: ledgerToken(), limit: 1000 });
+    const listed = await blobListRaw(blobAuth({ prefix: BLOB_PAID_PREFIX, limit: 1000 }));
     const extra = (listed.blobs || []).filter(function (b) {
       const key = String(b.pathname || '').slice(BLOB_PAID_PREFIX.length).replace(/\.json$/, '');
       return !BACKFILL_KEYS.has(key);
@@ -485,6 +504,7 @@ export default async function handler(req, res) {
     }
     info.ledger = ledgerMode();
     info.durable = info.ledger === 'blob';
+    info.store = ledgerToken() ? 'token' : (ledgerStoreId() ? 'oidc' : 'none');
     info.repeat_window_minutes = repeatMinutes();
     info.maxRewards = maxRewards();
     try {
